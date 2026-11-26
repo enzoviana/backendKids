@@ -3,7 +3,8 @@ services:
     name: backendkids
     runtime: node
     plan: starter
-    buildCommand: npm install && npm run build
+    # Les migrations puis l'import idempotent des crèches/RSAI (aucune invitation).
+    buildCommand: npm install && npm run build && npm run import:partenaires
     startCommand: npm start
     healthCheckPath: /api/health
     disk:
@@ -17,6 +18,10 @@ services:
         generateValue: true
       - key: UPLOAD_DIR
         value: /var/data/uploads
+      # Mot de passe temporaire des comptes importés (jamais envoyé par e-mail).
+      # L'administrateur peut le réinitialiser depuis Utilisateurs.
+      - key: IMPORT_PASSWORD
+        generateValue: true
       - key: FRONTEND_URL
         value: https://kidsmedia.vercel.app
       - key: CORS_ORIGINS

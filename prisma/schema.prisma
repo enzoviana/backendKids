@@ -15,12 +15,17 @@ model User {
   prenom          String    @default("")
   nom             String    @default("")
   telephone       String?
-  // parent | medecin | creche | rsai | admin | superadmin | developpeur
+  // parent | medecin | creche | rsai | directeur | admin | superadmin | developpeur
   role            String    @default("parent")
   actif           Boolean   @default(true)
   avatarUrl       String?
+  /// RSAI référente de secteur : étoile affichée dans l'annuaire.
+  referente       Boolean   @default(false)
   etablissementId String?
   etablissement   Etablissement? @relation(fields: [etablissementId], references: [id])
+  /// Groupe territorial (comptes directeur) : donne accès aux crèches du groupe.
+  groupeId        String?
+  groupe          Groupe?   @relation("GroupeDirecteurs", fields: [groupeId], references: [id])
   // Profil médecin / RSAI
   specialite      String?
   rpps            String?
@@ -77,6 +82,9 @@ model Etablissement {
   plagesHoraires  Json     @default("[]")
   securitePersonnalisee Boolean @default(false)
   ipsAutorisees   Json     @default("[]")
+  /// Groupe territorial : l'abonnement du groupe couvre toutes ses crèches.
+  groupeId        String?
+  groupe          Groupe?  @relation(fields: [groupeId], references: [id])
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -87,6 +95,22 @@ model Etablissement {
   affectations Affectation[]
   demandes     DemandeRsai[]
   abonnements  Abonnement[]
+}
+
+/// Regroupement de crèches supervisé par un ou plusieurs directeurs territoriaux.
+/// L'abonnement est porté par le groupe, pas par chaque crèche.
+model Groupe {
+  id             String   @id @default(uuid())
+  nom            String
+  description    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  directeurs     User[]         @relation("GroupeDirecteurs")
+  etablissements Etablissement[]
+  abonnements    Abonnement[]
+
+  @@index([nom])
 }
 
 model Section {
@@ -431,19 +455,38 @@ model Tarif {
   id              String   @id @default(uuid())
   nom             String
   roleCible       String   @default("tous")
+  /// abonnement | one_shot | promotion
+  categorie       String   @default("abonnement")
+  /// mensuel | annuel (engagement possible sur les offres promotionnelles)
+  periodicite     String   @default("mensuel")
+  /// Durée d'engagement en mois (12 = engagement annuel).
+  engagementMois  Int?
+  /// Durée d'une prestation one-shot en mois (ex. 1, 3, 6).
+  dureeMois       Int?
   prixMensuel     Float
   prixAnnuel      Float?
+  /// Prix promotionnel appliqué pendant la période de promotion.
+  prixPromoMensuel Float?
+  prixPromoAnnuel  Float?
+  dateDebutPromo  DateTime?
+  dateFinPromo    DateTime?
+  description     String?
   joursEssai      Int      @default(0)
   fonctionnalites String[] @default([])
   actif           Boolean  @default(true)
   stripePriceId   String?
   createdAt       DateTime @default(now())
+
+  @@index([categorie])
 }
 
 model Abonnement {
   id                   String    @id @default(uuid())
   etablissementId      String?
   etablissement        Etablissement? @relation(fields: [etablissementId], references: [id])
+  /// Abonnement de groupe : couvre toutes les crèches rattachées.
+  groupeId             String?
+  groupe               Groupe?   @relation(fields: [groupeId], references: [id])
   userId               String?
   plan                 String
   statut               String    @default("actif")
@@ -454,6 +497,8 @@ model Abonnement {
   stripeCustomerId     String?
   stripeSubscriptionId String?
   createdAt            DateTime  @default(now())
+
+  @@index([groupeId])
 }
 
 model RendezVous {
@@ -630,3 +675,23 @@ model RegistreEntree {
   auteurId        String
   createdAt       DateTime @default(now())
 }
+
+/// Demande envoyée depuis le formulaire de contact du site vitrine.
+model MessageContact {
+  id           String   @id @default(uuid())
+  nom          String
+  email        String
+  telephone    String?
+  etablissement String?
+  role         String?
+  sujet        String   @default("autre")
+  message      String
+  statut       String   @default("nouveau")
+  consentement Boolean  @default(true)
+  ip           String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  @@index([statut, createdAt])
+}
+

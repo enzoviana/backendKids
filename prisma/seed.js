@@ -4,6 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { DEFAULT_SECURITE } from "../src/lib/security-defaults.js";
 import { ensureDefaultDocuments } from "../src/lib/documents-obligatoires.js";
+import { importerPartenaires } from "./import-partenaires.js";
 
 const prisma = new PrismaClient();
 
@@ -45,6 +46,7 @@ async function main() {
     { nom: "Médecin", roleCible: "medecin", prixMensuel: 29, prixAnnuel: 290, fonctionnalites: ["Ordonnances", "Messagerie"] },
     { nom: "RSAI", roleCible: "rsai", prixMensuel: 19, prixAnnuel: 190, fonctionnalites: ["Multi-crèches", "Géorepérage"] },
     { nom: "Parent", roleCible: "parent", prixMensuel: 0, fonctionnalites: ["Suivi quotidien", "Carnet vaccinal"] },
+    { nom: "Groupe Territorial", roleCible: "directeur", prixMensuel: 299, prixAnnuel: 2990, fonctionnalites: ["Toutes les crèches du groupe", "Supervision consolidée", "Abonnement mutualisé"] },
   ];
   if (!(await prisma.tarif.count())) await prisma.tarif.createMany({ data: tarifs });
 
@@ -61,6 +63,10 @@ async function main() {
       plagesDefaut: DEFAULT_SECURITE.plagesHoraires,
     },
   });
+  // Partenaires réels fournis par le client : crèches, comptes de direction et RSAI.
+  // Import idempotent, sans aucune invitation ni e-mail.
+  const partenaires = await importerPartenaires(prisma);
+  console.log(`Partenaires : ${partenaires.creches} crèches, ${partenaires.rsai} RSAI (aucune invitation envoyée).`);
   console.log("Seed terminé.");
 }
 

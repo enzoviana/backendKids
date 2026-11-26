@@ -42,10 +42,23 @@ async function resoudreTarif(body) {
   return tarif;
 }
 
+/** Prix réellement facturé : promotion active sinon tarif de base. */
+function prixEffectif(tarif, annuel) {
+  const now = new Date();
+  const debut = tarif.dateDebutPromo ? new Date(tarif.dateDebutPromo) : null;
+  const fin = tarif.dateFinPromo ? new Date(tarif.dateFinPromo) : null;
+  const promoActive = tarif.categorie === "promotion" && (!debut || debut <= now) && (!fin || fin >= now);
+  if (promoActive) {
+    const promo = annuel ? tarif.prixPromoAnnuel : tarif.prixPromoMensuel;
+    if (promo != null) return Number(promo);
+  }
+  return Number(annuel ? tarif.prixAnnuel ?? tarif.prixMensuel * 12 : tarif.prixMensuel);
+}
+
 /** Prix Stripe réutilisable pour un forfait (créé à la volée si absent). */
 async function prixStripe(s, tarif, annuel) {
-  if (!annuel && tarif.stripePriceId) return tarif.stripePriceId;
-  const montant = Number(annuel ? tarif.prixAnnuel ?? tarif.prixMensuel * 12 : tarif.prixMensuel);
+  if (!annuel && tarif.stripePriceId && tarif.categorie !== "promotion") return tarif.stripePriceId;
+  const montant = prixEffectif(tarif, annuel);
   if (!(montant > 0)) return null;
   const price = await s.prices.create({
     currency: "eur",
@@ -71,10 +84,34 @@ const statutStripe = (statut) => ["active"].includes(statut) ? "actif"
   : ["canceled", "incomplete_expired"].includes(statut) ? "resilie"
   : "en_attente";
 
-/** Portée de l'abonnement : établissement pour une crèche, sinon le compte. */
-const porteeAbonnement = (user) => user.etablissementId
-  ? { etablissementId: user.etablissementId }
-  : { userId: user.id };
+/**
+ * Portée de l'abonnement : le groupe territorial lorsqu'il existe, sinon
+ * l'établissement pour une crèche, sinon le compte.
+ */
+async function porteeAbonnement(user) {
+  if (user.role === "directeur" && user.groupeId) return { groupeId: user.groupeId };
+  if (user.etablissementId) {
+    const etab = await prisma.etablissement.findUnique({ where: { id: user.etablissementId }, select: { groupeId: true } });
+    if (etab?.groupeId) return { groupeId: etab.groupeId };
+    return { etablissementId: user.etablissementId };
+  }
+  if (user.groupeId) return { groupeId: user.groupeId };
+  return { userId: user.id };
+}
+
+/** Le directeur du groupe ou une crèche rattachée peut agir sur l'abonnement du groupe. */
+async function abonnementAccessible(user, abo) {
+  if (abo.userId === user.id) return true;
+  if (abo.etablissementId && abo.etablissementId === user.etablissementId) return true;
+  if (abo.groupeId) {
+    if (user.groupeId === abo.groupeId) return true;
+    if (user.etablissementId) {
+      const etab = await prisma.etablissement.findUnique({ where: { id: user.etablissementId }, select: { groupeId: true } });
+      if (etab?.groupeId === abo.groupeId) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Corrige un statut local incohérent avec Stripe (ex. abonnement « actif » alors
@@ -113,17 +150,49 @@ router.get("/tarifs", auth(), ah(async (req, res) => {
   ok(res, await prisma.tarif.findMany({ where, orderBy: { prixMensuel: "asc" } }));
 }));
 router.get("/tarifs/actifs", auth(), ah(async (_req, res) => ok(res, await prisma.tarif.findMany({ where: { actif: true }, orderBy: { prixMensuel: "asc" } }))));
-const tarifData = (b) => ({ nom: b.nom, roleCible: b.roleCible, prixMensuel: b.prixMensuel != null ? Number(b.prixMensuel) : undefined, prixAnnuel: b.prixAnnuel != null && b.prixAnnuel !== "" ? Number(b.prixAnnuel) : undefined, joursEssai: b.joursEssai !== undefined && b.joursEssai !== null ? Math.min(730, Math.max(0, Math.trunc(Number(b.joursEssai) || 0))) : undefined, actif: b.actif != null ? b.actif === true || b.actif === "true" : undefined, stripePriceId: b.stripePriceId,
-  fonctionnalites: Array.isArray(b.fonctionnalites) ? b.fonctionnalites : typeof b.fonctionnalites === "string" ? b.fonctionnalites.split(/[,\n]/).map((s) => s.trim()).filter(Boolean) : undefined });
+const nombre = (v, defaut) => (v !== undefined && v !== null && v !== "" ? Number(v) : defaut);
+const tarifData = (b) => ({
+  nom: b.nom,
+  roleCible: b.roleCible,
+  categorie: b.categorie ?? undefined,
+  periodicite: b.periodicite ?? undefined,
+  engagementMois: b.engagementMois !== undefined ? (b.engagementMois === "" || b.engagementMois === null ? null : Math.max(0, Math.trunc(Number(b.engagementMois)))) : undefined,
+  dureeMois: b.dureeMois !== undefined ? (b.dureeMois === "" || b.dureeMois === null ? null : Math.max(1, Math.trunc(Number(b.dureeMois)))) : undefined,
+  prixMensuel: b.prixMensuel != null ? Number(b.prixMensuel) : undefined,
+  prixAnnuel: b.prixAnnuel != null && b.prixAnnuel !== "" ? Number(b.prixAnnuel) : undefined,
+  prixPromoMensuel: b.prixPromoMensuel !== undefined ? nombre(b.prixPromoMensuel, null) : undefined,
+  prixPromoAnnuel: b.prixPromoAnnuel !== undefined ? nombre(b.prixPromoAnnuel, null) : undefined,
+  dateDebutPromo: b.dateDebutPromo !== undefined ? toDate(b.dateDebutPromo) ?? null : undefined,
+  dateFinPromo: b.dateFinPromo !== undefined ? toDate(b.dateFinPromo) ?? null : undefined,
+  description: b.description,
+  joursEssai: b.joursEssai !== undefined && b.joursEssai !== null ? Math.min(730, Math.max(0, Math.trunc(Number(b.joursEssai) || 0))) : undefined,
+  actif: b.actif != null ? b.actif === true || b.actif === "true" : undefined,
+  stripePriceId: b.stripePriceId,
+  fonctionnalites: Array.isArray(b.fonctionnalites) ? b.fonctionnalites : typeof b.fonctionnalites === "string" ? b.fonctionnalites.split(/[,\n]/).map((s) => s.trim()).filter(Boolean) : undefined,
+});
+const CATEGORIES = ["abonnement", "one_shot", "promotion"];
+const PERIODICITES = ["mensuel", "annuel"];
+function validerOffre(b) {
+  if (b.categorie && !CATEGORIES.includes(String(b.categorie))) fail(400, "Catégorie d'offre invalide (abonnement, one_shot ou promotion)");
+  if (b.periodicite && !PERIODICITES.includes(String(b.periodicite))) fail(400, "Périodicité invalide (mensuel ou annuel)");
+  if (b.categorie === "promotion" && !(b.prixPromoMensuel != null || b.prixPromoAnnuel != null)) {
+    fail(400, "Une promotion doit avoir un prix promotionnel mensuel ou annuel");
+  }
+  if (b.categorie === "one_shot" && !(Number(b.dureeMois) > 0)) fail(400, "Une offre one-shot doit préciser sa durée en mois");
+}
 router.post("/tarifs", auth(), roles(), ah(async (req, res) => {
   required(req.body, ["nom", "prixMensuel"]);
+  validerOffre(req.body);
   ok(res, await prisma.tarif.create({ data: { roleCible: "tous", ...JSON.parse(JSON.stringify(tarifData(req.body))) } }), 201);
 }));
-router.put("/tarifs/:id", auth(), roles(), ah(async (req, res) => ok(res, await prisma.tarif.update({ where: { id: req.params.id }, data: tarifData(req.body) }))));
+router.put("/tarifs/:id", auth(), roles(), ah(async (req, res) => {
+  validerOffre({ ...req.body, categorie: req.body.categorie ?? undefined });
+  ok(res, await prisma.tarif.update({ where: { id: req.params.id }, data: tarifData(req.body) }));
+}));
 router.delete("/tarifs/:id", auth(), roles(), ah(async (req, res) => { await prisma.tarif.delete({ where: { id: req.params.id } }); ok(res, { supprime: true }); }));
 
 // ---------- Abonnements ----------
-const inc = { etablissement: { select: { id: true, nom: true } } };
+const inc = { etablissement: { select: { id: true, nom: true } }, groupe: { select: { id: true, nom: true } } };
 router.get("/abonnements", auth(), roles(), ah(async (_req, res) => ok(res, await prisma.abonnement.findMany({ include: inc, orderBy: { createdAt: "desc" } }))));
 router.get("/abonnements/stats", auth(), roles(), ah(async (_req, res) => {
   const a = await prisma.abonnement.findMany();
@@ -143,20 +212,50 @@ router.get("/abonnements/revenus", auth(), roles(), ah(async (req, res) => {
   }));
 }));
 router.get("/abonnements/me", auth(), ah(async (req, res) => {
-  const a = await prisma.abonnement.findFirst({ where: { OR: [{ userId: req.user.id }, ...(req.user.etablissementId ? [{ etablissementId: req.user.etablissementId }] : [])] }, orderBy: { createdAt: "desc" } });
+  const portee = await porteeAbonnement(req.user);
+  let a = await prisma.abonnement.findFirst({ where: portee, orderBy: { createdAt: "desc" } });
+  // Compatibilité : un abonnement individuel historique reste visible tant que
+  // l'administrateur n'a pas basculé la crèche sous son groupe.
+  if (!a && req.user.etablissementId && portee.groupeId) {
+    a = await prisma.abonnement.findFirst({ where: { etablissementId: req.user.etablissementId }, orderBy: { createdAt: "desc" } });
+  }
   ok(res, a ? await synchroniserAbonnement(a) : null);
 }));
 router.get("/abonnements/etablissement/:etablissementId", auth(), ah(async (req, res) => {
   await assertEtab(req.user, req.params.etablissementId);
-  const a = await prisma.abonnement.findFirst({ where: { etablissementId: req.params.etablissementId }, orderBy: { createdAt: "desc" } });
+  const etab = await prisma.etablissement.findUnique({ where: { id: req.params.etablissementId }, select: { groupeId: true } });
+  let a = await prisma.abonnement.findFirst({ where: { etablissementId: req.params.etablissementId }, orderBy: { createdAt: "desc" } });
+  if (!a && etab?.groupeId) {
+    const groupeAbo = await prisma.abonnement.findFirst({ where: { groupeId: etab.groupeId }, orderBy: { createdAt: "desc" } });
+    if (groupeAbo) a = { ...groupeAbo, herite: true };
+  }
   ok(res, a ? await synchroniserAbonnement(a) : null);
 }));
-const aboData = (b) => ({ etablissementId: b.etablissementId || undefined, userId: b.userId || undefined, plan: b.plan, statut: b.statut, prixMensuel: b.prixMensuel != null && b.prixMensuel !== "" ? Number(b.prixMensuel) : undefined, dateDebut: toDate(b.dateDebut), dateFin: toDate(b.dateFin), gratuit: b.gratuit != null ? !!b.gratuit : undefined });
+const scopeValue = (v) => (v === undefined ? undefined : v || null);
+const aboData = (b) => ({ etablissementId: scopeValue(b.etablissementId), groupeId: scopeValue(b.groupeId), userId: scopeValue(b.userId), plan: b.plan, statut: b.statut, prixMensuel: b.prixMensuel != null && b.prixMensuel !== "" ? Number(b.prixMensuel) : undefined, dateDebut: toDate(b.dateDebut), dateFin: toDate(b.dateFin), gratuit: b.gratuit != null ? !!b.gratuit : undefined });
+async function validerPorteeAbo(data) {
+  if (data.groupeId) {
+    const groupe = await prisma.groupe.findUnique({ where: { id: data.groupeId }, select: { id: true } });
+    if (!groupe) fail(404, "Groupe territorial introuvable");
+  }
+  if (data.etablissementId) {
+    const etab = await prisma.etablissement.findUnique({ where: { id: data.etablissementId }, select: { groupeId: true } });
+    if (!etab) fail(404, "Établissement introuvable");
+    if (etab.groupeId) fail(400, "Cette crèche fait partie d'un groupe territorial : l'abonnement doit être créé sur le groupe, pas individuellement.");
+  }
+  if (data.groupeId && data.etablissementId) fail(400, "Un abonnement ne peut pas cibler à la fois un groupe et une crèche");
+}
 router.post("/abonnements", auth(), roles(), ah(async (req, res) => {
   required(req.body, ["plan"]);
-  ok(res, await prisma.abonnement.create({ data: JSON.parse(JSON.stringify(aboData(req.body))), include: inc }), 201);
+  const data = aboData(req.body);
+  await validerPorteeAbo(data);
+  ok(res, await prisma.abonnement.create({ data: JSON.parse(JSON.stringify(data)), include: inc }), 201);
 }));
-router.put("/abonnements/:id", auth(), roles(), ah(async (req, res) => ok(res, await prisma.abonnement.update({ where: { id: req.params.id }, data: aboData(req.body), include: inc }))));
+router.put("/abonnements/:id", auth(), roles(), ah(async (req, res) => {
+  const data = aboData(req.body);
+  await validerPorteeAbo(data);
+  ok(res, await prisma.abonnement.update({ where: { id: req.params.id }, data, include: inc }));
+}));
 router.put("/abonnements/:abonnementId/attribuer", auth(), roles(), ah(async (req, res) => ok(res, await prisma.abonnement.update({ where: { id: req.params.abonnementId }, data: { plan: req.body.plan, dateFin: toDate(req.body.dateFin), gratuit: !!req.body.gratuit, statut: "actif" } }))));
 router.delete("/abonnements/:id", auth(), roles(), ah(async (req, res) => { await prisma.abonnement.delete({ where: { id: req.params.id } }); ok(res, { supprime: true }); }));
 
@@ -169,8 +268,9 @@ router.post("/abonnements/paiement/intent", auth(), ah(async (req, res) => {
     fail(404, `Forfait introuvable${String(req.body?.plan ?? "").trim() ? ` : « ${String(req.body.plan).trim()} »` : ""}`, { forfaitsDisponibles: disponibles.map((t) => t.nom) });
   }
 
+  if (tarif.categorie === "one_shot") fail(400, "Cette offre ponctuelle est vendue directement par l'administration Kids'Med IA.");
   const annuel = req.body?.periodicite === "annuel";
-  const portee = porteeAbonnement(req.user);
+  const portee = await porteeAbonnement(req.user);
   let abonnement = await prisma.abonnement.findFirst({ where: portee, orderBy: { createdAt: "desc" } });
 
   // Forfait gratuit : activation immédiate, aucun passage par Stripe.
@@ -204,7 +304,8 @@ router.post("/abonnements/paiement/intent", auth(), ah(async (req, res) => {
   const joursEssai = Math.min(730, Math.max(0, Math.trunc(Number(tarif.joursEssai) || 0)));
   const meta = {
     userId: req.user.id,
-    etablissementId: req.user.etablissementId ?? "",
+    etablissementId: portee.etablissementId ?? "",
+    groupeId: portee.groupeId ?? "",
     tarifId: tarif.id,
     plan: tarif.nom,
     periodicite: annuel ? "annuel" : "mensuel",
@@ -359,8 +460,7 @@ router.post("/abonnements/paiement/finaliser", auth(), ah(async (req, res) => {
   required(req.body, ["abonnementId"]);
   const abo = await prisma.abonnement.findUnique({ where: { id: String(req.body.abonnementId) } });
   if (!abo) fail(404, "Abonnement introuvable");
-  const possede = abo.userId === req.user.id || (!!abo.etablissementId && abo.etablissementId === req.user.etablissementId);
-  if (!possede) fail(403, "Abonnement non accessible");
+  if (!(await abonnementAccessible(req.user, abo))) fail(403, "Abonnement non accessible");
 
   const s = await stripe();
   if (!s) fail(503, "Paiement indisponible : STRIPE_SECRET_KEY n'est pas configurée sur le serveur");
@@ -424,8 +524,7 @@ router.post("/abonnements/paiement/abandonner", auth(), ah(async (req, res) => {
   required(req.body, ["abonnementId"]);
   const abo = await prisma.abonnement.findUnique({ where: { id: String(req.body.abonnementId) } });
   if (!abo) fail(404, "Abonnement introuvable");
-  const possede = abo.userId === req.user.id || (!!abo.etablissementId && abo.etablissementId === req.user.etablissementId);
-  if (!possede) fail(403, "Abonnement non accessible");
+  if (!(await abonnementAccessible(req.user, abo))) fail(403, "Abonnement non accessible");
   if (["actif", "essai"].includes(abo.statut)) {
     fail(409, "Cet abonnement est actif : utilisez le portail client pour le gérer.");
   }
@@ -460,8 +559,10 @@ router.post("/abonnements/checkout-session", auth(), ah(async (req, res) => {
     const disponibles = await prisma.tarif.findMany({ where: { actif: true }, select: { nom: true }, take: 20 });
     fail(404, `Forfait introuvable${String(req.body?.plan ?? "").trim() ? ` : « ${String(req.body.plan).trim()} »` : ""}`, { forfaitsDisponibles: disponibles.map((t) => t.nom) });
   }
+  if (tarif.categorie === "one_shot") fail(400, "Cette offre ponctuelle est vendue directement par l'administration Kids'Med IA.");
   const annuel = req.body.periodicite === "annuel";
-  const unit = Math.round((annuel ? tarif.prixAnnuel ?? tarif.prixMensuel * 12 : tarif.prixMensuel) * 100);
+  const portee = await porteeAbonnement(req.user);
+  const unit = Math.round(prixEffectif(tarif, annuel) * 100);
   const frontend = await returnOrigin(req);
 
   // Checkout embarqué : le formulaire Stripe s'affiche dans notre propre page.
@@ -475,7 +576,7 @@ router.post("/abonnements/checkout-session", auth(), ah(async (req, res) => {
     mode: "subscription",
     customer_email: req.user.email,
     line_items: [tarif.stripePriceId ? { price: tarif.stripePriceId, quantity: 1 } : { quantity: 1, price_data: { currency: "eur", unit_amount: unit, recurring: { interval: annuel ? "year" : "month" }, product_data: { name: `Kids'Med — ${tarif.nom}` } } }],
-    metadata: { userId: req.user.id, etablissementId: req.user.etablissementId ?? "", tarifId: tarif.id, plan: tarif.nom },
+    metadata: { userId: req.user.id, etablissementId: portee.etablissementId ?? "", groupeId: portee.groupeId ?? "", tarifId: tarif.id, plan: tarif.nom, periodicite: annuel ? "annuel" : "mensuel" },
     ...(Math.min(730, Math.max(0, Math.trunc(Number(tarif.joursEssai) || 0))) > 0
       ? { subscription_data: { trial_period_days: Math.min(730, Math.trunc(Number(tarif.joursEssai) || 0)) } }
       : {}),
@@ -496,7 +597,9 @@ router.post("/abonnements/checkout-session", auth(), ah(async (req, res) => {
 router.post("/abonnements/portail", auth(), ah(async (req, res) => {
   const s = await stripe();
   if (!s) fail(503, "Paiement indisponible : STRIPE_SECRET_KEY n'est pas configurée sur le serveur");
-  const a = await prisma.abonnement.findFirst({ where: { userId: req.user.id, stripeCustomerId: { not: null } } });
+  const portee = await porteeAbonnement(req.user);
+  let a = await prisma.abonnement.findFirst({ where: { ...portee, stripeCustomerId: { not: null } } });
+  if (!a && req.user.etablissementId) a = await prisma.abonnement.findFirst({ where: { etablissementId: req.user.etablissementId, stripeCustomerId: { not: null } } });
   if (!a) fail(404, "Aucun abonnement Stripe pour ce compte");
   const frontend = await returnOrigin(req);
   const p = await s.billingPortal.sessions.create({ customer: a.stripeCustomerId, return_url: `${frontend}/abonnement` });
@@ -514,7 +617,7 @@ async function stripeWebhook(req, res) {
   if (ev.type === "checkout.session.completed") {
     const o = ev.data.object, m = o.metadata ?? {};
     const tarif = m.tarifId ? await prisma.tarif.findUnique({ where: { id: m.tarifId } }) : null;
-    await prisma.abonnement.create({ data: { userId: m.userId || null, etablissementId: m.etablissementId || null, plan: m.plan ?? "inconnu", statut: "actif", prixMensuel: tarif?.prixMensuel ?? 0, stripeCustomerId: o.customer, stripeSubscriptionId: o.subscription } });
+    await prisma.abonnement.create({ data: { userId: m.userId || null, etablissementId: m.etablissementId || null, groupeId: m.groupeId || null, plan: m.plan ?? "inconnu", statut: "actif", prixMensuel: tarif ? prixEffectif(tarif, m.periodicite === "annuel") : 0, stripeCustomerId: o.customer, stripeSubscriptionId: o.subscription } });
   }
   if (ev.type === "invoice.payment_succeeded" || ev.type === "invoice.payment_failed") {
     const o = ev.data.object;

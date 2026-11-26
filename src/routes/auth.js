@@ -15,7 +15,7 @@ const hash = (s) => crypto.createHash("sha256").update(s).digest("hex");
 router.post("/register", ah(async (req, res) => {
   required(req.body, ["email", "password"]);
   const { password, prenom, nom, telephone } = req.body;
-  const email = String(req.body.email ?? "").trim();
+  const email = String(req.body.email ?? "").trim().toLowerCase();
   const invitationToken = String(req.body.invitationToken ?? "").trim();
 
   let invitation = null;
@@ -27,7 +27,10 @@ router.post("/register", ah(async (req, res) => {
     if (!["parent", "medecin"].includes(invitation.role)) fail(400, "Rôle d'invitation invalide.");
   }
 
-  if (await prisma.user.findUnique({ where: { email } })) fail(409, "Cet e-mail est déjà utilisé");
+  // Comparaison insensible à la casse : les invitations et les imports peuvent
+  // contenir des majuscules alors que la connexion saisit l'adresse en minuscules.
+  if (await prisma.user.findFirst({ where: { email: { equals: email, mode: "insensitive" } } }))
+    fail(409, "Cet e-mail est déjà utilisé. Connectez-vous ou réinitialisez votre mot de passe.");
   const user = await prisma.user.create({
     data: { email, prenom, nom, telephone, role: invitation?.role ?? "parent", motDePasseHash: await bcrypt.hash(password, 10) },
   });
@@ -71,7 +74,7 @@ router.post("/register", ah(async (req, res) => {
 // Étape 1 : identifiants → jeton provisoire (avant SMS)
 router.post("/login", ah(async (req, res) => {
   required(req.body, ["email", "password"]);
-  const user = await prisma.user.findUnique({ where: { email: req.body.email } });
+  const user = await prisma.user.findFirst({ where: { email: { equals: String(req.body.email).trim(), mode: "insensitive" } } });
   if (!user || !(await bcrypt.compare(req.body.password, user.motDePasseHash))) {
     await logSecu({ ip: req.ip, headers: req.headers, user }, "tentative_connexion", { autorise: false, motif: "mot_de_passe" });
     fail(401, "Email ou mot de passe incorrect");
@@ -259,13 +262,13 @@ router.post("/logout", ah(async (req, res) => {
 }));
 
 router.get("/me", auth(), ah(async (req, res) => {
-  const u = await prisma.user.findUnique({ where: { id: req.user.id }, include: { etablissement: true } });
+  const u = await prisma.user.findUnique({ where: { id: req.user.id }, include: { etablissement: true, groupe: { select: { id: true, nom: true } } } });
   ok(res, publicUser(u));
 }));
 
 router.post("/forgot-password", ah(async (req, res) => {
   required(req.body, ["email"]);
-  const user = await prisma.user.findUnique({ where: { email: req.body.email } });
+  const user = await prisma.user.findFirst({ where: { email: { equals: String(req.body.email).trim(), mode: "insensitive" } } });
   if (user) {
     const token = crypto.randomBytes(32).toString("hex");
     const code = String(crypto.randomInt(100000, 999999));
@@ -282,7 +285,12 @@ router.post("/reset-password", ah(async (req, res) => {
   required(req.body, ["nouveauMotDePasse"]);
   const { token, code, email, nouveauMotDePasse } = req.body;
   if (String(nouveauMotDePasse).length < 8) fail(400, "Le mot de passe doit contenir au moins 8 caractères");
-  const candidates = await prisma.user.findMany({ where: { resetExpiresAt: { gte: new Date() }, ...(email ? { email } : {}) } });
+  const candidates = await prisma.user.findMany({
+    where: {
+      resetExpiresAt: { gte: new Date() },
+      ...(email ? { email: { equals: String(email).trim(), mode: "insensitive" } } : {}),
+    },
+  });
   const user = candidates.find((u) => {
     const [t, c] = (u.resetToken ?? "").split(":");
     return (token && t === hash(token)) || (code && c === hash(String(code)));

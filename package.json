@@ -13,6 +13,7 @@
     "build": "prisma generate && prisma migrate deploy",
     "migrate:dev": "prisma migrate dev",
     "seed": "node prisma/seed.js",
+    "import:partenaires": "node prisma/import-partenaires.js",
     "postinstall": "prisma generate"
   },
   "dependencies": {

@@ -20,28 +20,38 @@ const upload = multer({
 // ---------- /users ----------
 router.get("/users", auth(), roles(), ah(async (req, res) => {
   const where = req.query.role ? { role: String(req.query.role) } : {};
-  const u = await prisma.user.findMany({ where, orderBy: { createdAt: "desc" }, include: { etablissement: { select: { id: true, nom: true } } } });
+  const u = await prisma.user.findMany({ where, orderBy: { createdAt: "desc" }, include: { etablissement: { select: { id: true, nom: true } }, groupe: { select: { id: true, nom: true } } } });
   ok(res, u.map(publicUser));
 }));
+
+async function assertGroupe(groupeId) {
+  if (!groupeId) return;
+  const groupe = await prisma.groupe.findUnique({ where: { id: groupeId }, select: { id: true } });
+  if (!groupe) fail(404, "Groupe territorial introuvable");
+}
 
 router.post("/users", auth(), roles(), ah(async (req, res) => {
   required(req.body, ["email", "role"]);
   { const { DEV, isDev } = await import('../lib/core.js'); if ((DEV.includes(req.body.role) || req.body.role === "superadmin") && !isDev(req.user)) fail(403, "Seul un développeur peut créer un compte développeur ou superadmin"); }
-  const ROLE_SET = ["parent", "medecin", "creche", "rsai", "admin", "superadmin", "developpeur"];
+  const ROLE_SET = ["parent", "medecin", "creche", "rsai", "directeur", "admin", "superadmin", "developpeur"];
   if (!ROLE_SET.includes(req.body.role)) fail(400, "Rôle invalide");
   const { password, motDePasse, ...d } = req.body;
   if (d.role === "creche" && !d.etablissementId) fail(400, "Un compte crèche doit être rattaché à un établissement");
+  if (d.role === "directeur" && !d.groupeId) fail(400, "Un directeur territorial doit être rattaché à un groupe");
   if (d.etablissementId) {
     const etablissement = await prisma.etablissement.findUnique({ where: { id: d.etablissementId }, select: { id: true } });
     if (!etablissement) fail(404, "Établissement introuvable");
   }
+  await assertGroupe(d.groupeId);
   const pwd = password || motDePasse || crypto.randomBytes(6).toString("base64url");
   const u = await prisma.user.create({
     data: {
       email: d.email, role: d.role, prenom: d.prenom ?? "", nom: d.nom ?? "", telephone: d.telephone,
-      etablissementId: d.etablissementId || null, specialite: d.specialite, rpps: d.rpps, qualification: d.qualification,
+      etablissementId: d.etablissementId || null, groupeId: d.groupeId || null, referente: !!d.referente,
+      specialite: d.specialite, rpps: d.rpps, qualification: d.qualification,
       motDePasseHash: await bcrypt.hash(pwd, 10),
     },
+    include: { etablissement: { select: { id: true, nom: true } }, groupe: { select: { id: true, nom: true } } },
   });
 
   // Envoi des identifiants au nouvel utilisateur. L'échec d'envoi ne doit pas
@@ -116,10 +126,30 @@ router.delete("/users/me/avatar", auth(), ah(async (req, res) => {
 }));
 
 router.put("/users/:userId/profile", auth(), roles(), ah(async (req, res) => {
-  await guardTarget(req);
+  const target = await guardTarget(req);
   const { password, motDePasseHash, id, ...data } = req.body;
+  if (data.groupeId !== undefined) {
+    if (data.groupeId) await assertGroupe(data.groupeId);
+    else data.groupeId = null;
+  }
+  const futurRole = data.role ?? target.role;
+  const futurGroupe = data.groupeId !== undefined ? data.groupeId : target.groupeId;
+  if (futurRole === "directeur" && !futurGroupe) fail(400, "Un directeur territorial doit être rattaché à un groupe");
+  if (data.referente !== undefined) data.referente = !!data.referente;
   if (password) data.motDePasseHash = await bcrypt.hash(password, 10);
-  ok(res, publicUser(await prisma.user.update({ where: { id: req.params.userId }, data })));
+  ok(res, publicUser(await prisma.user.update({
+    where: { id: req.params.userId },
+    data,
+    include: { etablissement: { select: { id: true, nom: true } }, groupe: { select: { id: true, nom: true } } },
+  })));
+}));
+
+/** Bascule l'étoile « référente de secteur » d'une RSAI (administration uniquement). */
+router.patch("/users/:userId/referente", auth(), roles(), ah(async (req, res) => {
+  const target = await guardTarget(req);
+  if (target.role !== "rsai") fail(400, "Seule une RSAI peut être désignée référente");
+  const referente = req.body?.referente !== undefined ? !!req.body.referente : !target.referente;
+  ok(res, publicUser(await prisma.user.update({ where: { id: target.id }, data: { referente } })));
 }));
 // Seul un développeur peut modifier un compte développeur ; personne ne se suspend soi-même.
 async function guardTarget(req) {

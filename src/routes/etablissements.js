@@ -30,30 +30,39 @@ async function geocode(adresse) {
 const pick = (b) => ({
   nom: b.nom, description: b.description, horairesOuverture: b.horairesOuverture,
   adresse: b.adresse, codePostal: b.codePostal, ville: b.ville, telephone: b.telephone, email: b.email,
+  groupeId: b.groupeId !== undefined ? (b.groupeId || null) : undefined,
   capacite: b.capacite != null ? Number(b.capacite) : undefined,
   latitude: b.latitude != null && b.latitude !== "" ? Number(b.latitude) : undefined,
   longitude: b.longitude != null && b.longitude !== "" ? Number(b.longitude) : undefined,
 });
 
+async function assertGroupeId(groupeId) {
+  if (!groupeId) return;
+  const g = await prisma.groupe.findUnique({ where: { id: groupeId }, select: { id: true } });
+  if (!g) fail(404, "Groupe territorial introuvable");
+}
+
 router.get("/", auth(), ah(async (req, res) => {
   const scope = await etabScope(req.user);
   const where = scope ? { id: { in: scope } } : {};
   // Les annuaires (crèche → RSAI, médecin) ont besoin des noms : tout utilisateur connecté voit la liste.
-  const e = await prisma.etablissement.findMany({ where: isAdmin(req.user) || req.user.role === "medecin" || req.user.role === "parent" ? {} : where, orderBy: { nom: "asc" }, include: { _count: { select: { enfants: true } } } });
+  const e = await prisma.etablissement.findMany({ where: isAdmin(req.user) || req.user.role === "medecin" || req.user.role === "parent" ? {} : where, orderBy: { nom: "asc" }, include: { groupe: { select: { id: true, nom: true } }, _count: { select: { enfants: true } } } });
   ok(res, e.map((x) => ({ ...x, nbEnfants: x._count.enfants })));
 }));
 
 router.post("/", auth(), roles(), ah(async (req, res) => {
   required(req.body, ["nom"]);
   const d = pick(req.body);
+  await assertGroupeId(d.groupeId);
   if (d.latitude == null) Object.assign(d, { ...(await geocode([d.adresse, d.codePostal, d.ville].filter(Boolean).join(" "))), ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null)) });
-  const created = await prisma.etablissement.create({ data: d });
+  const created = await prisma.etablissement.create({ data: d, include: { groupe: { select: { id: true, nom: true } } } });
   await ensureDefaultDocuments(prisma, created.id);
   ok(res, created, 201);
 }));
 
 router.get("/:etablissementId", auth(), ah(async (req, res) => {
-  const e = await prisma.etablissement.findUnique({ where: { id: req.params.etablissementId }, include: { sections: true, users: { select: { id: true, prenom: true, nom: true, role: true, email: true } } } });
+  if (["creche", "rsai", "directeur"].includes(req.user.role)) await assertEtab(req.user, req.params.etablissementId);
+  const e = await prisma.etablissement.findUnique({ where: { id: req.params.etablissementId }, include: { groupe: { select: { id: true, nom: true } }, sections: true, users: { select: { id: true, prenom: true, nom: true, role: true, email: true } } } });
   if (!e) fail(404, "Établissement introuvable");
   ok(res, e);
 }));
@@ -61,8 +70,12 @@ router.get("/:etablissementId", auth(), ah(async (req, res) => {
 router.put("/:etablissementId", auth(), roles("creche"), ah(async (req, res) => {
   await assertEtab(req.user, req.params.etablissementId);
   const d = pick(req.body);
+  // Seule l'administration peut rattacher une crèche à un groupe : un directeur
+  // ne doit pas pouvoir élargir lui-même son périmètre.
+  if (!isAdmin(req.user)) delete d.groupeId;
+  await assertGroupeId(d.groupeId);
   if (d.adresse && d.latitude == null) Object.assign(d, await geocode(d.adresse));
-  ok(res, await prisma.etablissement.update({ where: { id: req.params.etablissementId }, data: d }));
+  ok(res, await prisma.etablissement.update({ where: { id: req.params.etablissementId }, data: d, include: { groupe: { select: { id: true, nom: true } } } }));
 }));
 router.post("/:etablissementId/photo", auth(), roles("creche"), upload.single("photo"), ah(async (req, res) => {
   await assertEtab(req.user, req.params.etablissementId);

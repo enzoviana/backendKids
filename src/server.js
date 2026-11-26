@@ -17,6 +17,8 @@ import communicationRoutes from './routes/communication.js';
 import abonnementsRoutes, { stripeWebhook } from './routes/abonnements.js';
 import adminRoutes from './routes/admin.js';
 import terrainRoutes from './routes/terrain.js';
+import groupesRoutes from './routes/groupes.js';
+import contactRoutes from './routes/contact.js';
 import { readStoredFile } from './lib/file-store.js';
 import { preloadConfig, cfgSync } from './lib/runtime-config.js';
 
@@ -65,6 +67,8 @@ app.use("/api", communicationRoutes);
 app.use("/api", abonnementsRoutes);
 app.use("/api", adminRoutes);
 app.use("/api", terrainRoutes);
+app.use("/api", groupesRoutes);
+app.use("/api", contactRoutes);
 
 // Compatibilité des anciennes URL d'images : `/uploads/<fichier>.png` (avatars, photos
 // d'enfants, de crèches, de diagnostics) est encore présent en base. Seules les images

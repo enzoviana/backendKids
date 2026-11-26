@@ -19,11 +19,19 @@ async function rsaiEtabIds(userId) {
   return a.map((x) => x.etablissementId);
 }
 
+/** Crèches rattachées au groupe territorial d'un directeur. */
+async function directeurEtabIds(groupeId) {
+  if (!groupeId) return [];
+  const e = await prisma.etablissement.findMany({ where: { groupeId }, select: { id: true } });
+  return e.map((x) => x.id);
+}
+
 /** Établissements visibles par l'utilisateur. null = tous. */
 async function etabScope(user) {
   if (isAdmin(user)) return null;
   if (user.role === "creche") return user.etablissementId ? [user.etablissementId] : [];
   if (user.role === "rsai") return rsaiEtabIds(user.id);
+  if (user.role === "directeur") return directeurEtabIds(user.groupeId);
   return [];
 }
 
@@ -34,6 +42,7 @@ async function canAccessEnfant(user, enfantId) {
   if (!e) return false;
   if (user.role === "creche") return !!e.etablissementId && e.etablissementId === user.etablissementId;
   if (user.role === "rsai") return (await rsaiEtabIds(user.id)).includes(e.etablissementId);
+  if (user.role === "directeur") return !!e.etablissementId && (await directeurEtabIds(user.groupeId)).includes(e.etablissementId);
   const l = await prisma.liaison.findUnique({ where: { enfantId_userId: { enfantId, userId: user.id } } });
   return !!l;
 }
@@ -75,7 +84,7 @@ async function assertEtab(user, etablissementId) {
 async function enfantScope(user) {
   if (isAdmin(user)) return null;
   const etabs = await etabScope(user);
-  if (user.role === "creche" || user.role === "rsai") {
+  if (user.role === "creche" || user.role === "rsai" || user.role === "directeur") {
     const e = await prisma.enfant.findMany({ where: { etablissementId: { in: etabs } }, select: { id: true } });
     return e.map((x) => x.id);
   }

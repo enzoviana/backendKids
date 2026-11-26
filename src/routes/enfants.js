@@ -237,7 +237,9 @@ router.post("/enfants/:enfantId/echanges-documents", auth(), roles("creche", "me
 // ---------- Liaisons ----------
 const INVITABLE_ROLES = ["parent", "medecin"];
 const frontendBase = async () => (await cfg("FRONTEND_URL", "https://kidsmedia.vercel.app")).replace(/\/+$/, "");
-const inviteLink = async (email, token) => `${await frontendBase()}/app?page=register&email=${encodeURIComponent(email)}&invitation=${encodeURIComponent(token)}`;
+// Lien direct vers la page d'inscription du web app (pas l'application mobile /app),
+// pour que la personne invoquée crée immédiatement son profil.
+const inviteLink = async (email, token) => `${await frontendBase()}/inscription?email=${encodeURIComponent(email)}&invitation=${encodeURIComponent(token)}`;
 
 function invitationHtml({ prenom, enfantNom, etablissementNom, role, link }) {
   const roleLabel = role === "medecin" ? "médecin" : "parent";
@@ -247,8 +249,8 @@ function invitationHtml({ prenom, enfantNom, etablissementNom, role, link }) {
     <p>Bonjour${prenom ? ` ${esc(prenom)}` : ""},</p>
     <p>La crèche${etablissementNom ? ` <strong>${esc(etablissementNom)}</strong>` : ""} vous invite à rejoindre le dossier de <strong>${esc(enfantNom)}</strong> en tant que ${roleLabel}.</p>
     <p>Créez votre compte avec cette adresse e-mail pour accéder au dossier :</p>
-    <p><a href="${esc(link)}" style="display:inline-block;background:#0095ff;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">Créer mon compte</a></p>
-    <p>Ce lien est valable 7 jours. Si vous avez déjà un compte, connectez-vous puis saisissez le code de liaison fourni par la crèche.</p>
+    <p><a href="${esc(link)}" style="display:inline-block;background:#0095ff;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">Créer mon profil</a></p>
+    <p>Ce lien est valable 7 jours. Si vous avez déjà un compte, connectez-vous puis saisissez le code de liaison fourni par la crèche. En cas d'oubli du mot de passe, utilisez « Mot de passe oublié » sur la page de connexion.</p>
     <p style="font-size:12px;color:#6b7280">Si vous n'êtes pas concerné, ignorez cet e-mail.</p>
   </body></html>`;
 }
