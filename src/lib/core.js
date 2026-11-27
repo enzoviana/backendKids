@@ -48,7 +48,9 @@ function required(body, fields) {
 const ADMIN = ["admin", "superadmin"];
 const DEV = ["developpeur", "developer", "dev"];
 const isAdmin = (u) => ADMIN.includes(u?.role) || DEV.includes(u?.role);
-const isDev = (u) => DEV.includes(u?.role) || u?.role === "superadmin";
+// Les outils techniques sont réservés au rôle Développeur. Un superadmin est
+// un administrateur métier : il ne doit pas accéder aux migrations ni aux clés.
+const isDev = (u) => DEV.includes(u?.role);
 
 // ---------- JWT ----------
 const secret = () => process.env.JWT_SECRET || "change-me";

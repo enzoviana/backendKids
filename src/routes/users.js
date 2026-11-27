@@ -6,6 +6,8 @@ import crypto from 'crypto';
 import { prisma, ok, fail, ah, required, auth, roles, publicUser, isAdmin, fullName } from '../lib/core.js';
 import { signFile, sendEmail, emailService } from '../lib/services.js';
 import { persistUpload } from '../lib/file-store.js';
+import { distanceKm, geocodeAddress, regionEffective, sameRegion, regionFromPostal } from '../lib/geo.js';
+import { missionTerminee, missionTermineeLabel, missionsTermineesCount, missionsTermineesRsai } from '../lib/missions.js';
 
 const router = express.Router();
 
@@ -16,6 +18,26 @@ const upload = multer({
   limits: { fileSize: 2 * 1024 * 1024 },
   fileFilter: (_r, f, cb) => cb(null, /image\/(jpeg|png|webp)/.test(f.mimetype)),
 });
+
+/** Champs de fiche professionnelle (RSAI notamment) acceptés depuis les formulaires. */
+const FICHE_PRO = ["adresse", "codePostal", "ville", "region", "secteur", "latitude", "longitude", "presentation", "experienceAnnees", "langues", "disponibilites"];
+function pickFichePro(body) {
+  const out = {};
+  for (const k of FICHE_PRO) {
+    if (body?.[k] === undefined) continue;
+    if (k === "langues") {
+      out[k] = Array.isArray(body[k]) ? body[k].map(String).filter(Boolean) : String(body[k]).split(",").map((s) => s.trim()).filter(Boolean);
+    } else if (k === "experienceAnnees") {
+      out[k] = body[k] === "" || body[k] == null ? null : Number(body[k]);
+    } else if (k === "latitude" || k === "longitude") {
+      out[k] = body[k] === "" || body[k] == null ? null : Number(body[k]);
+    } else {
+      out[k] = body[k] === "" ? null : body[k];
+    }
+  }
+  if (out.codePostal && !out.region) out.region = regionFromPostal(out.codePostal);
+  return out;
+}
 
 // ---------- /users ----------
 router.get("/users", auth(), roles(), ah(async (req, res) => {
@@ -43,12 +65,17 @@ router.post("/users", auth(), roles(), ah(async (req, res) => {
     if (!etablissement) fail(404, "Établissement introuvable");
   }
   await assertGroupe(d.groupeId);
+  const pro = pickFichePro(d);
+  if (pro.adresse && pro.latitude == null) {
+    Object.assign(pro, Object.fromEntries(Object.entries(await geocodeAddress([pro.adresse, pro.codePostal, pro.ville].filter(Boolean).join(" "))).filter(([, v]) => v != null)));
+  }
   const pwd = password || motDePasse || crypto.randomBytes(6).toString("base64url");
   const u = await prisma.user.create({
     data: {
       email: d.email, role: d.role, prenom: d.prenom ?? "", nom: d.nom ?? "", telephone: d.telephone,
       etablissementId: d.etablissementId || null, groupeId: d.groupeId || null, referente: !!d.referente,
       specialite: d.specialite, rpps: d.rpps, qualification: d.qualification,
+      ...pro,
       motDePasseHash: await bcrypt.hash(pwd, 10),
     },
     include: { etablissement: { select: { id: true, nom: true } }, groupe: { select: { id: true, nom: true } } },
@@ -89,7 +116,11 @@ router.put("/auth/me", auth(), ah(async (req, res) => {
 router.get("/users/profile", auth(), ah(async (req, res) => ok(res, publicUser(req.user))));
 router.put("/users/profile", auth(), ah(async (req, res) => {
   const { prenom, nom, telephone, specialite, adresseCabinet, qualification } = req.body;
-  ok(res, publicUser(await prisma.user.update({ where: { id: req.user.id }, data: { prenom, nom, telephone, specialite, adresseCabinet, qualification } })));
+  const pro = pickFichePro(req.body);
+  if (pro.adresse && pro.latitude == null) {
+    Object.assign(pro, Object.fromEntries(Object.entries(await geocodeAddress([pro.adresse, pro.codePostal, pro.ville].filter(Boolean).join(" "))).filter(([, v]) => v != null)));
+  }
+  ok(res, publicUser(await prisma.user.update({ where: { id: req.user.id }, data: { prenom, nom, telephone, specialite, adresseCabinet, qualification, ...pro } })));
 }));
 
 router.get("/users/export-data", auth(), ah(async (req, res) => {
@@ -136,6 +167,36 @@ router.put("/users/:userId/profile", auth(), roles(), ah(async (req, res) => {
   const futurGroupe = data.groupeId !== undefined ? data.groupeId : target.groupeId;
   if (futurRole === "directeur" && !futurGroupe) fail(400, "Un directeur territorial doit être rattaché à un groupe");
   if (data.referente !== undefined) data.referente = !!data.referente;
+  const pro = pickFichePro(data);
+  if (pro.adresse && pro.latitude == null) {
+    Object.assign(pro, Object.fromEntries(Object.entries(await geocodeAddress([pro.adresse, pro.codePostal, pro.ville].filter(Boolean).join(" "))).filter(([, v]) => v != null)));
+  }
+  Object.assign(data, pro);
+  if (password) data.motDePasseHash = await bcrypt.hash(password, 10);
+  ok(res, publicUser(await prisma.user.update({
+    where: { id: req.params.userId },
+    data,
+    include: { etablissement: { select: { id: true, nom: true } }, groupe: { select: { id: true, nom: true } } },
+  })));
+}));
+
+/** Alias REST utilisé par les formulaires génériques (PUT /users/:id). */
+router.put("/users/:userId", auth(), roles(), ah(async (req, res) => {
+  const target = await guardTarget(req);
+  const { password, motDePasseHash, id, ...data } = req.body;
+  if (data.groupeId !== undefined) {
+    if (data.groupeId) await assertGroupe(data.groupeId);
+    else data.groupeId = null;
+  }
+  const futurRole = data.role ?? target.role;
+  const futurGroupe = data.groupeId !== undefined ? data.groupeId : target.groupeId;
+  if (futurRole === "directeur" && !futurGroupe) fail(400, "Un directeur territorial doit être rattaché à un groupe");
+  if (data.referente !== undefined) data.referente = !!data.referente;
+  const pro = pickFichePro(data);
+  if (pro.adresse && pro.latitude == null) {
+    Object.assign(pro, Object.fromEntries(Object.entries(await geocodeAddress([pro.adresse, pro.codePostal, pro.ville].filter(Boolean).join(" "))).filter(([, v]) => v != null)));
+  }
+  Object.assign(data, pro);
   if (password) data.motDePasseHash = await bcrypt.hash(password, 10);
   ok(res, publicUser(await prisma.user.update({
     where: { id: req.params.userId },
@@ -247,10 +308,84 @@ router.post("/rendez-vous", auth(), roles("medecin", "creche"), ah(async (req, r
 }));
 
 // ---------- Annuaire RSAI ----------
-router.get("/rsai", auth(), ah(async (_req, res) => {
-  const r = await prisma.user.findMany({ where: { role: "rsai", actif: true }, include: { affectations: { where: { statut: "active" }, include: { etablissement: { select: { id: true, nom: true } } } } } });
+async function listeRsais(req, options = {}) {
+  const q = req.query;
+  const now = new Date();
+  const r = await prisma.user.findMany({
+    where: { role: "rsai", actif: true },
+    include: { affectations: { where: { statut: "active" }, include: { etablissement: { select: { id: true, nom: true } } } } },
+  });
   const st = await avisStats("rsai", r.map((x) => x.id));
-  ok(res, r.map((u) => ({ ...publicUser(u), tel: u.telephone, etablissements: u.affectations.map((a) => a.etablissement.nom), ...(st.get(u.id) ?? { noteMoyenne: 0, nbAvis: 0 }) })));
+
+  // Une mission terminée = affectation commencée et finie (date de fin passée) ou marquée terminée.
+  const terminees = await prisma.affectation.findMany({
+    where: { statut: { not: "revoquee" }, dateDebut: { lte: now }, OR: [{ statut: "terminee" }, { dateFin: { not: null, lte: now } }] },
+    select: { rsaiId: true, etablissementId: true },
+  });
+  const nbTerminees = new Map();
+  for (const a of terminees) nbTerminees.set(a.rsaiId, (nbTerminees.get(a.rsaiId) ?? 0) + 1);
+
+  const cibleId = req.user.role === "creche" ? req.user.etablissementId : (q.etablissementId ? String(q.etablissementId) : null);
+  const cible = cibleId ? await prisma.etablissement.findUnique({ where: { id: cibleId } }) : null;
+  const avecCible = options.proximite !== false && !!cible && cible.latitude != null && cible.longitude != null;
+  const lat = q.lat != null ? Number(q.lat) : (avecCible ? cible.latitude : null);
+  const lng = q.lng != null ? Number(q.lng) : (avecCible ? cible.longitude : null);
+
+  // Avis déjà déposés par la crèche / l'utilisateur courant.
+  const mesAvis = req.user.role === "creche"
+    ? await prisma.avis.findMany({ where: { auteurId: req.user.id, cibleType: "rsai" }, select: { cibleId: true, note: true } })
+    : [];
+  const dejaNote = new Map(mesAvis.map((a) => [a.cibleId, a.note]));
+  const missionsAvecCreche = new Set(
+    cibleId ? terminees.filter((a) => a.etablissementId === cibleId).map((a) => a.rsaiId) : [],
+  );
+
+  let liste = r.map((u) => {
+    const region = regionEffective(u);
+    const distance = lat != null && lng != null && u.latitude != null && u.longitude != null
+      ? distanceKm(lat, lng, u.latitude, u.longitude)
+      : null;
+    return {
+      ...publicUser(u),
+      tel: u.telephone,
+      region,
+      regionInconnue: !region,
+      departement: u.codePostal ? String(u.codePostal).replace(/\D/g, "").slice(0, 2) : null,
+      distanceKm: distance,
+      memeRegion: cible ? sameRegion(cible, u) : null,
+      etablissements: u.affectations.map((a) => a.etablissement.nom),
+      missionsTerminees: nbTerminees.get(u.id) ?? 0,
+      dejaNote: dejaNote.get(u.id) ?? null,
+      peutNoter: !!cibleId && missionsAvecCreche.has(u.id),
+      ...(st.get(u.id) ?? { noteMoyenne: 0, nbAvis: 0 }),
+    };
+  });
+
+  // Pour une crèche : les RSAI de la même région d'abord, puis celles dont la
+  // région n'est pas encore renseignée (fiches importées). Les RSAI connues dans
+  // une autre région sont masquées. L'administration peut compléter les fiches.
+  if (cibleId && regionEffective(cible)) {
+    const memeRegion = liste.filter((x) => x.memeRegion);
+    const regionInconnue = liste.filter((x) => !x.region);
+    liste = [...memeRegion, ...regionInconnue];
+  }
+  liste.sort((a, b) => {
+    if (a.distanceKm != null && b.distanceKm != null) return a.distanceKm - b.distanceKm;
+    if (a.distanceKm != null) return -1;
+    if (b.distanceKm != null) return 1;
+    return fullName(a).localeCompare(fullName(b), "fr");
+  });
+  return liste;
+}
+
+router.get("/rsai", auth(), roles("creche", "medecin", "directeur", "rsai"), ah(async (req, res) => {
+  ok(res, await listeRsais(req));
+}));
+
+/** Annuaire géolocalisé réservé à la crèche : RSAI de la même région, triées par distance. */
+router.get("/rsai/alentours", auth(), roles("creche"), ah(async (req, res) => {
+  const liste = await listeRsais(req, { proximite: true });
+  ok(res, liste);
 }));
 router.get("/rsai/me/affectations", auth(), roles("rsai"), ah(async (req, res) => {
   const a = await prisma.affectation.findMany({ where: { rsaiId: req.user.id, statut: "active" }, include: { etablissement: true } });
@@ -262,22 +397,60 @@ router.get("/rsai/me/affectations", auth(), roles("rsai"), ah(async (req, res) =
     enfants: counts.find((c) => c.etablissementId === x.etablissementId)?._count ?? 0,
   })));
 }));
-router.get("/rsai/:rsaiId", auth(), ah(async (req, res) => {
-  const u = await prisma.user.findFirst({ where: { id: req.params.rsaiId, role: "rsai" }, include: { affectations: { include: { etablissement: true }, orderBy: { dateDebut: "desc" } } } });
+router.get("/rsai/:rsaiId", auth(), roles("creche", "medecin", "directeur", "rsai"), ah(async (req, res) => {
+  const u = await prisma.user.findFirst({
+    where: { id: req.params.rsaiId, role: "rsai" },
+    include: { affectations: { include: { etablissement: true }, orderBy: { dateDebut: "desc" } } },
+  });
   if (!u) fail(404, "RSAI introuvable");
   const avis = await prisma.avis.findMany({ where: { cibleType: "rsai", cibleId: u.id }, orderBy: { createdAt: "desc" } });
   const moy = avis.length ? +(avis.reduce((s, a) => s + a.note, 0) / avis.length).toFixed(1) : 0;
+  const now = new Date();
+  const region = regionEffective(u);
+  const cible = req.user.role === "creche" && req.user.etablissementId
+    ? await prisma.etablissement.findUnique({ where: { id: req.user.etablissementId } })
+    : null;
+  const peutNoter = cible ? !!(await missionTerminee(u.id, cible.id)) : false;
+  const dejaNote = req.user.role === "creche"
+    ? await prisma.avis.findUnique({ where: { auteurId_cibleType_cibleId: { auteurId: req.user.id, cibleType: "rsai", cibleId: u.id } } })
+    : null;
   ok(res, {
-    ...publicUser(u), noteMoyenne: moy, nbAvis: avis.length,
-    affectations: u.affectations.map((a) => ({ ...a, creche: { id: a.etablissement.id, nom: a.etablissement.nom } })),
+    ...publicUser(u),
+    region,
+    noteMoyenne: moy,
+    nbAvis: avis.length,
+    missionsTerminees: await missionsTermineesRsai(u.id),
+    missionsTermineesAvecCreche: cible ? await missionsTermineesCount(u.id, cible.id) : 0,
+    peutNoter,
+    dejaNote: dejaNote?.note ?? null,
+    distanceKm: cible && cible.latitude != null && cible.longitude != null && u.latitude != null && u.longitude != null
+      ? distanceKm(cible.latitude, cible.longitude, u.latitude, u.longitude)
+      : null,
+    affectations: u.affectations.map((a) => ({
+      ...a,
+      terminee: a.statut === "terminee" || (a.dateFin != null && new Date(a.dateFin) <= now),
+      creche: {
+        id: a.etablissement.id,
+        nom: a.etablissement.nom,
+        ville: a.etablissement.ville,
+        region: regionEffective(a.etablissement),
+        adresse: a.etablissement.adresse,
+      },
+    })),
     avis: avis.map((a) => ({ ...a, auteur: { nom: a.auteurNom } })),
   });
 }));
 router.post("/rsai/:rsaiId/avis", auth(), roles("creche"), ah(async (req, res) => {
+  if (req.user.role !== "creche") fail(403, "Seule une crèche peut noter une RSAI");
   const note = Number(req.body.note);
   if (!(note >= 1 && note <= 5)) fail(400, "La note doit être comprise entre 1 et 5");
   const rsai = await prisma.user.findFirst({ where: { id: req.params.rsaiId, role: "rsai" } });
   if (!rsai) fail(404, "RSAI introuvable");
+  if (!req.user.etablissementId) fail(400, "Votre compte n'est rattaché à aucun établissement");
+  // Un avis n'a de sens qu'après une mission réellement effectuée puis terminée.
+  if (!(await missionTerminee(rsai.id, req.user.etablissementId))) {
+    fail(403, missionTermineeLabel, { motif: "mission_non_terminee" });
+  }
   const key = { auteurId_cibleType_cibleId: { auteurId: req.user.id, cibleType: "rsai", cibleId: rsai.id } };
   await prisma.avis.upsert({ where: key, update: { note, commentaire: req.body.commentaire },
     create: { auteurId: req.user.id, auteurNom: fullName(req.user), auteurRole: req.user.role, cibleType: "rsai", cibleId: rsai.id, cibleNom: fullName(rsai), note, commentaire: req.body.commentaire } });

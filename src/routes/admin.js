@@ -3,6 +3,7 @@ import express from 'express';
 import { execFile } from 'child_process';
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { prisma, ok, fail, ah, required, auth, roles, isDev, isAdmin, notify, adminIds, logSecu, fullName } from '../lib/core.js';
 import { verifierAcces, canAccessEnfant } from '../lib/access.js';
 import { rememberGeo } from '../lib/geo-session.js';
@@ -11,6 +12,8 @@ import { snapshot, metrics,  verifyFile } from '../lib/services.js';
 import { readStoredFile } from '../lib/file-store.js';
 
 const router = express.Router();
+// Le backend est un module ES : `__dirname` n'existe pas nativement.
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
 

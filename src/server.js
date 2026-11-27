@@ -19,6 +19,8 @@ import adminRoutes from './routes/admin.js';
 import terrainRoutes from './routes/terrain.js';
 import groupesRoutes from './routes/groupes.js';
 import contactRoutes from './routes/contact.js';
+import sosRoutes from './routes/sos.js';
+import vaccinsRoutes from './routes/vaccins.js';
 import { readStoredFile } from './lib/file-store.js';
 import { preloadConfig, cfgSync } from './lib/runtime-config.js';
 
@@ -69,6 +71,8 @@ app.use("/api", adminRoutes);
 app.use("/api", terrainRoutes);
 app.use("/api", groupesRoutes);
 app.use("/api", contactRoutes);
+app.use("/api", sosRoutes);
+app.use("/api", vaccinsRoutes);
 
 // Compatibilité des anciennes URL d'images : `/uploads/<fichier>.png` (avatars, photos
 // d'enfants, de crèches, de diagnostics) est encore présent en base. Seules les images

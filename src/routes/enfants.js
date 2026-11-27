@@ -102,7 +102,77 @@ router.get("/urgence/:code", ah(async (req, res) => {
   });
   if (!e) fail(404, "Dossier introuvable ou code d'urgence expiré");
   res.setHeader("Cache-Control", "no-store");
-  await logSecu(req, "consultation_urgence", { enfantId: e.id, motif: "qr_urgence" });
+
+  // ---------- Fenêtre SOS : 5 scans maximum sur 5 heures ----------
+  const now = new Date();
+  const ip = String(req.headers["x-forwarded-for"] ?? req.ip ?? "").split(",")[0].trim() || "inconnu";
+  const device = String(req.headers["user-agent"] ?? "").slice(0, 200);
+  await prisma.sosUrgence
+    .updateMany({ where: { enfantId: e.id, statut: "ouverte", expiresAt: { lte: now } }, data: { statut: "expiree", closedAt: now } })
+    .catch(() => {});
+
+  const activeSos = await prisma.sosUrgence.findFirst({
+    where: { enfantId: e.id, statut: "ouverte", expiresAt: { gt: now } },
+    orderBy: { createdAt: "desc" },
+    include: { scans: true },
+  });
+
+  let sosMeta = null;
+  if (activeSos) {
+    // Transaction sérialisable : deux scans simultanés ne peuvent pas dépasser le quota.
+    // Un conflit de sérialisation est réessayé : plusieurs secouristes peuvent
+    // scanner au même moment sans perdre de place dans le quota.
+    let result;
+    let conflit = null;
+    for (let tentative = 0; tentative < 3; tentative += 1) {
+      try {
+        result = await prisma.$transaction(async (tx) => {
+          const fresh = await tx.sosUrgence.findUnique({ where: { id: activeSos.id }, include: { scans: true } });
+          if (!fresh || fresh.statut !== "ouverte" || new Date(fresh.expiresAt) <= now) return { refused: "expiree" };
+          const recent = fresh.scans.find((s) => s.ip === ip && s.device === device && now.getTime() - new Date(s.scannedAt).getTime() < 60_000);
+          if (!recent && fresh.scans.length >= fresh.maxScans) return { refused: "quota", maxScans: fresh.maxScans, dureeHeures: fresh.dureeHeures };
+          if (!recent) await tx.sosUrgenceScan.create({ data: { sosId: fresh.id, enfantId: e.id, ip, device, userAgent: device } });
+          const used = fresh.scans.length + (recent ? 0 : 1);
+          return { used, maxScans: fresh.maxScans, dureeHeures: fresh.dureeHeures, expiresAt: fresh.expiresAt, motif: fresh.motif };
+        }, { isolationLevel: "Serializable" });
+        conflit = null;
+        break;
+      } catch (err) {
+        conflit = err;
+        if (tentative < 2) await new Promise((r) => setTimeout(r, 30 * (tentative + 1)));
+      }
+    }
+    if (!result) {
+      await logSecu(req, "sos_scan_refuse", {
+        enfantId: e.id,
+        motif: `concurrence${conflit?.code ? `_${conflit.code}` : ""}`,
+        autorise: false,
+      });
+      fail(429, "Trop de scans simultanés, réessayez dans quelques instants.");
+    }
+    if (result.refused === "quota") {
+      await logSecu(req, "sos_scan_refuse", { enfantId: e.id, motif: "quota_scans", autorise: false });
+      fail(429, `Fenêtre SOS terminée : ${result.maxScans} scans déjà utilisés sur ${result.dureeHeures} h.`);
+    }
+    if (result.refused === "expiree") {
+      await logSecu(req, "sos_scan_refuse", { enfantId: e.id, motif: "fenetre_expiree", autorise: false });
+      await logSecu(req, "consultation_urgence", { enfantId: e.id, motif: "qr_urgence_hors_sos" });
+    } else {
+      sosMeta = {
+        id: activeSos.id,
+        motif: result.motif,
+        maxScans: result.maxScans,
+        dureeHeures: result.dureeHeures,
+        scansUtilises: result.used,
+        scansRestants: Math.max(0, result.maxScans - result.used),
+        expiresAt: result.expiresAt,
+      };
+      await logSecu(req, "sos_scan_autorise", { enfantId: e.id, motif: "qr_urgence" });
+    }
+  } else {
+    await logSecu(req, "consultation_urgence", { enfantId: e.id, motif: "qr_urgence" });
+  }
+
   const proches = e.liaisons
     .filter((l) => ["parent", "medecin"].includes(l.role))
     .map((l) => ({ prenom: l.user.prenom, nom: l.user.nom, role: l.role, telephone: l.user.telephone }));
@@ -116,6 +186,7 @@ router.get("/urgence/:code", ah(async (req, res) => {
     proches,
     traitements: e.medicaments,
     misAJour: e.updatedAt,
+    sos: sosMeta,
   });
 }));
 
@@ -183,9 +254,22 @@ router.get("/enfants/:enfantId/consentements", auth(), ah(async (req, res) => {
   ok(res, c.map((x) => ({ ...x, signePar: u.find((y) => y.id === x.signeParId) ?? null })));
 }));
 router.put("/enfants/:enfantId/consentements/:type", auth(), roles("parent"), ah(async (req, res) => {
-  await assertEnfant(req.user, req.params.enfantId);
+  const e = await assertEnfant(req.user, req.params.enfantId);
   const data = { accorde: !!req.body.accorde, signature: req.body.signature, signeParId: req.user.id, date: new Date() };
-  ok(res, await prisma.consentement.upsert({ where: { enfantId_type: { enfantId: req.params.enfantId, type: req.params.type } }, update: data, create: { ...data, enfantId: req.params.enfantId, type: req.params.type } }));
+  const c = await prisma.consentement.upsert({ where: { enfantId_type: { enfantId: req.params.enfantId, type: req.params.type } }, update: data, create: { ...data, enfantId: req.params.enfantId, type: req.params.type } });
+
+  // Retirer le consentement de partage d'urgence ferme immédiatement les
+  // fenêtres SOS encore ouvertes : le QR redevient un simple QR public.
+  let sosClotures = 0;
+  if (req.params.type === "acces_urgence_qr" && data.accorde === false) {
+    const ferme = await prisma.sosUrgence.updateMany({
+      where: { enfantId: e.id, statut: "ouverte" },
+      data: { statut: "cloturee", closedAt: new Date() },
+    });
+    sosClotures = ferme.count;
+    if (sosClotures) await logSecu(req, "sos_consentement_retire", { enfantId: e.id, motif: "retrait_consentement_qr" });
+  }
+  ok(res, { ...c, sosClotures });
 }));
 
 // ---------- Notes crèche / médecin ----------
@@ -278,7 +362,7 @@ router.get("/liaisons", auth(), roles(), ah(async (req, res) => {
   const { enfantId, userId, role } = req.query;
   ok(res, await prisma.liaison.findMany({ where: { enfantId: enfantId || undefined, userId: userId || undefined, role: role || undefined }, include: { enfant: { select: { id: true, prenom: true, nom: true } }, user: { select: { id: true, prenom: true, nom: true, email: true } } }, orderBy: { createdAt: "desc" } }));
 }));
-router.post("/liaisons", auth(), roles("creche", "parent"), ah(async (req, res) => {
+router.post("/liaisons", auth(), roles("creche"), ah(async (req, res) => {
   const enfantId = req.body.enfantId ?? req.body.enfant;
   const role = String(req.body.role ?? "").trim();
   required({ enfantId, role }, ["enfantId", "role"]);
@@ -316,7 +400,9 @@ router.post("/liaisons", auth(), roles("creche", "parent"), ah(async (req, res) 
         `Invitation à rejoindre le dossier de ${enfant.prenom}`,
         invitationHtml({ enfantNom: fullName(enfant), etablissementNom: etablissement?.nom, role, link }),
       );
-      emailSent = envoi !== false && !emailService.isMock();
+      // En mode QA, la boîte d'envoi fichier est la preuve que l'e-mail a bien
+      // été produit. Hors QA, un fournisseur réellement configuré est requis.
+      emailSent = envoi !== false && (!emailService.isMock() || Boolean(process.env.QA_EMAIL_OUTBOX));
     } catch (err) {
       console.error("Invitation liaison : envoi e-mail impossible", err?.message ?? err);
     }
@@ -334,14 +420,14 @@ router.post("/liaisons", auth(), roles("creche", "parent"), ah(async (req, res) 
   });
   ok(res, lien, 201);
 }));
-router.delete("/liaisons/invitations/:invitationId", auth(), roles("creche", "parent"), ah(async (req, res) => {
+router.delete("/liaisons/invitations/:invitationId", auth(), roles("creche"), ah(async (req, res) => {
   const inv = await prisma.liaisonInvitation.findUnique({ where: { id: req.params.invitationId } });
   if (!inv) fail(404, "Invitation introuvable");
   await assertEnfant(req.user, inv.enfantId);
   await prisma.liaisonInvitation.delete({ where: { id: inv.id } });
   ok(res, { supprime: true });
 }));
-router.delete("/liaisons/:liaisonId", auth(), roles("creche", "parent"), ah(async (req, res) => {
+router.delete("/liaisons/:liaisonId", auth(), roles("creche"), ah(async (req, res) => {
   const l = await prisma.liaison.findUnique({ where: { id: req.params.liaisonId } });
   if (!l) fail(404, "Liaison introuvable");
   await assertEnfant(req.user, l.enfantId);

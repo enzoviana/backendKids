@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 import { pathToFileURL } from "node:url";
 import { ensureDefaultDocuments } from "../src/lib/documents-obligatoires.js";
+import { regionFromPostal } from "../src/lib/geo.js";
 
 /** Données fournies par le client (fichier « Crèches 26112026 »). */
 export const CRECHES = [
@@ -72,6 +73,7 @@ export async function importerPartenaires(prisma, options = {}) {
       adresse: [c.rue, c.cp, c.ville].filter(Boolean).join(", "),
       codePostal: c.cp,
       ville: c.ville,
+      region: regionFromPostal(c.cp),
       telephone: c.telephone,
       email,
       capacite: c.berceaux,

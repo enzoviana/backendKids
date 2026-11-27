@@ -4,6 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { DEFAULT_SECURITE } from "../src/lib/security-defaults.js";
 import { ensureDefaultDocuments } from "../src/lib/documents-obligatoires.js";
+import { ensureDefaultVaccins } from "../src/lib/vaccins-reference.js";
 import { importerPartenaires } from "./import-partenaires.js";
 
 const prisma = new PrismaClient();
@@ -19,26 +20,64 @@ async function main() {
       adresse: "10 Rue de Rivoli, 75004 Paris",
       codePostal: "75004",
       ville: "Paris",
+      region: "Île-de-France",
       latitude: 48.8556,
       longitude: 2.3601,
       capacite: 40,
     },
   });
   await ensureDefaultDocuments(prisma, etab.id);
+  await ensureDefaultVaccins(prisma);
   const users = [
     { email: "superadmin@kidsmed.local", role: "superadmin", prenom: "Super", nom: "Admin" },
     { email: "dev@kidsmed.local", role: "developpeur", prenom: "Dev", nom: "KidsMed" },
     { email: "directeur@petitsloups.fr", role: "creche", prenom: "Claire", nom: "Martin", etablissementId: etab.id },
-    { email: "rsai@demo.com", role: "rsai", prenom: "Sophie", nom: "Durand", qualification: "Infirmière puéricultrice" },
+    {
+      email: "rsai@demo.com", role: "rsai", prenom: "Sophie", nom: "Durand", qualification: "Infirmière puéricultrice",
+      adresse: "12 rue de Rivoli", codePostal: "75004", ville: "Paris", region: "Île-de-France", secteur: "Paris Centre",
+      latitude: 48.8556, longitude: 2.3601, experienceAnnees: 8, langues: ["Français", "Anglais"],
+      presentation: "Référente santé et accueil inclusif, spécialisée dans le suivi des enfants à besoins particuliers.",
+      disponibilites: "Lundi au vendredi, 8 h – 18 h",
+    },
+    {
+      email: "rsai2@demo.com", role: "rsai", prenom: "Nadia", nom: "Roux", qualification: "Puéricultrice",
+      adresse: "45 rue Oberkampf", codePostal: "75011", ville: "Paris", region: "Île-de-France", secteur: "Paris Est",
+      latitude: 48.8645, longitude: 2.3722, experienceAnnees: 5, langues: ["Français"],
+      presentation: "Accompagnement des équipes de crèche et des familles sur l'inclusion et les PAI.",
+      disponibilites: "Mardi au samedi, 9 h – 17 h",
+    },
+    {
+      email: "rsai3@demo.com", role: "rsai", prenom: "Thomas", nom: "Blanc", qualification: "Infirmier",
+      adresse: "8 rue de la République", codePostal: "69002", ville: "Lyon", region: "Auvergne-Rhône-Alpes", secteur: "Lyon Centre",
+      latitude: 45.762, longitude: 4.8357, experienceAnnees: 6, langues: ["Français"],
+      presentation: "Suivi des enfants et coordination des soins sur la métropole lyonnaise.",
+      disponibilites: "Lundi au vendredi, 9 h – 18 h",
+    },
     { email: "medecin@demo.fr", role: "medecin", prenom: "Paul", nom: "Bernard", specialite: "Pédiatrie", rpps: "10101010101" },
     { email: "parent@test.fr", role: "parent", prenom: "Julie", nom: "Petit" },
   ];
   for (const u of users) {
     await prisma.user.upsert({
       where: { email: u.email },
-      update: {},
+      update: u,
       create: { ...u, motDePasseHash: pwd, telephone: process.env.SEED_PHONE || null },
     });
+  }
+
+  // Missions RSAI de démonstration : une mission terminée (qui autorise un avis)
+  // et une mission active pour l'accès aux dossiers.
+  const rsaiDemo = await prisma.user.findUnique({ where: { email: "rsai@demo.com" } });
+  if (rsaiDemo) {
+    // Mission réellement terminée : elle autorise la crèche à publier un avis.
+    // Aucune affectation active n'est créée ici pour ne pas interférer avec les
+    // scénarios de révocation des droits RSAI.
+    const affectations = [
+      { dateDebut: new Date("2025-01-06"), dateFin: new Date("2025-06-30"), statut: "terminee", jours: [1, 3], debut: "08:30", fin: "12:30" },
+    ];
+    for (const a of affectations) {
+      const existante = await prisma.affectation.findFirst({ where: { rsaiId: rsaiDemo.id, etablissementId: etab.id, dateDebut: a.dateDebut } });
+      if (!existante) await prisma.affectation.create({ data: { rsaiId: rsaiDemo.id, etablissementId: etab.id, ...a } });
+    }
   }
   const tarifs = [
     { nom: "Crèche Essentiel", roleCible: "creche", prixMensuel: 79, prixAnnuel: 790, fonctionnalites: ["Jusqu'à 30 enfants", "Transmissions", "Documents"] },

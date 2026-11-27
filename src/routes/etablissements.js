@@ -8,6 +8,8 @@ import { DEFAULT_SECURITE, effectiveSecurity, getGlobalSecurity, normalizePlages
 import { signFile } from '../lib/services.js';
 import { ensureDefaultDocuments } from '../lib/documents-obligatoires.js';
 import { persistUpload } from '../lib/file-store.js';
+import { missionTerminee, missionTermineeLabel } from '../lib/missions.js';
+import { regionEffective, regionFromPostal } from '../lib/geo.js';
 
 const router = express.Router();
 
@@ -29,7 +31,7 @@ async function geocode(adresse) {
 }
 const pick = (b) => ({
   nom: b.nom, description: b.description, horairesOuverture: b.horairesOuverture,
-  adresse: b.adresse, codePostal: b.codePostal, ville: b.ville, telephone: b.telephone, email: b.email,
+  adresse: b.adresse, codePostal: b.codePostal, ville: b.ville, region: b.region, telephone: b.telephone, email: b.email,
   groupeId: b.groupeId !== undefined ? (b.groupeId || null) : undefined,
   capacite: b.capacite != null ? Number(b.capacite) : undefined,
   latitude: b.latitude != null && b.latitude !== "" ? Number(b.latitude) : undefined,
@@ -55,6 +57,7 @@ router.post("/", auth(), roles(), ah(async (req, res) => {
   const d = pick(req.body);
   await assertGroupeId(d.groupeId);
   if (d.latitude == null) Object.assign(d, { ...(await geocode([d.adresse, d.codePostal, d.ville].filter(Boolean).join(" "))), ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null)) });
+  if (d.codePostal && !d.region) d.region = regionFromPostal(d.codePostal);
   const created = await prisma.etablissement.create({ data: d, include: { groupe: { select: { id: true, nom: true } } } });
   await ensureDefaultDocuments(prisma, created.id);
   ok(res, created, 201);
@@ -75,6 +78,7 @@ router.put("/:etablissementId", auth(), roles("creche"), ah(async (req, res) => 
   if (!isAdmin(req.user)) delete d.groupeId;
   await assertGroupeId(d.groupeId);
   if (d.adresse && d.latitude == null) Object.assign(d, await geocode(d.adresse));
+  if (d.codePostal && !d.region) d.region = regionFromPostal(d.codePostal);
   ok(res, await prisma.etablissement.update({ where: { id: req.params.etablissementId }, data: d, include: { groupe: { select: { id: true, nom: true } } } }));
 }));
 router.post("/:etablissementId/photo", auth(), roles("creche"), upload.single("photo"), ah(async (req, res) => {
@@ -168,11 +172,15 @@ router.put("/:etablissementId/securite", auth(), roles("creche"), ah(async (req,
 
 // Avis d'une RSAI sur un établissement
 router.post("/:etablissementId/avis-rsai", auth(), roles("rsai"), ah(async (req, res) => {
+  if (req.user.role !== "rsai") fail(403, "Seule une RSAI peut noter un établissement");
   const note = Number(req.body.note);
   if (!(note >= 1 && note <= 5)) fail(400, "La note doit être comprise entre 1 et 5");
   const e = await prisma.etablissement.findUnique({ where: { id: req.params.etablissementId } });
   if (!e) fail(404, "Établissement introuvable");
-  if (req.user.role === "rsai" && !(await prisma.affectation.findFirst({ where: { rsaiId: req.user.id, etablissementId: e.id } }))) fail(403, "Vous n'êtes pas affectée à cet établissement");
+  // La note sanctionne une mission réellement effectuée puis terminée, pas une simple affectation planifiée.
+  if (!(await missionTerminee(req.user.id, e.id))) {
+    fail(403, missionTermineeLabel, { motif: "mission_non_terminee" });
+  }
   const a = await prisma.avis.upsert({
     where: { auteurId_cibleType_cibleId: { auteurId: req.user.id, cibleType: "etablissement", cibleId: e.id } },
     update: { note, commentaire: req.body.commentaire },

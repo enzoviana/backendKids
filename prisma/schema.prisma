@@ -31,6 +31,18 @@ model User {
   rpps            String?
   qualification   String?
   adresseCabinet  String?
+  // Profil RSAI : lieu d'exercice, secteur, présentation et disponibilité.
+  adresse           String?
+  codePostal        String?
+  ville             String?
+  region            String?
+  secteur           String?
+  latitude          Float?
+  longitude         Float?
+  presentation      String?
+  experienceAnnees  Int?
+  langues           String[] @default([])
+  disponibilites    String?
   // Codes temporaires
   mfaCode         String?
   mfaExpiresAt    DateTime?
@@ -52,6 +64,8 @@ model User {
   notifications   Notification[]
   messagesEnvoyes Message[] @relation("Expediteur")
   messagesRecus   Message[] @relation("Destinataire")
+
+  @@index([groupeId])
 }
 
 model RefreshToken {
@@ -72,6 +86,7 @@ model Etablissement {
   adresse         String?
   codePostal      String?
   ville           String?
+  region          String?
   latitude        Float?
   longitude       Float?
   capacite        Int      @default(0)
@@ -95,6 +110,31 @@ model Etablissement {
   affectations Affectation[]
   demandes     DemandeRsai[]
   abonnements  Abonnement[]
+  vaccinsReference VaccinReference[]
+
+  @@index([groupeId])
+}
+
+/// Référentiel vaccinal : l'administration gère le socle national (etablissementId = null),
+/// une crèche peut ajouter ses propres exigences, limitées à son établissement.
+model VaccinReference {
+  id              String   @id @default(uuid())
+  nom             String
+  /// obligatoire | recommande
+  niveau          String   @default("obligatoire")
+  description     String?
+  ageMois         Int?
+  dosesAttendues  Int      @default(1)
+  /// null = référentiel national géré par l'administration.
+  etablissementId String?
+  etablissement   Etablissement? @relation(fields: [etablissementId], references: [id], onDelete: Cascade)
+  actif           Boolean  @default(true)
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([etablissementId])
+  @@index([niveau, actif])
 }
 
 /// Regroupement de crèches supervisé par un ou plusieurs directeurs territoriaux.
@@ -172,6 +212,7 @@ model Enfant {
   echanges      EchangeDocument[]
   presences     Presence[]
   messages      Message[]
+  sosUrgences   SosUrgence[]
 }
 
 model Liaison {
@@ -380,6 +421,44 @@ model AlerteSymptome {
   gravite         String   @default("faible")
   auteurId        String?
   createdAt       DateTime @default(now())
+}
+
+/// Fenêtre d'accès d'urgence ouverte par un SOS : le QR d'urgence de l'enfant
+/// est scannable par 5 personnes maximum pendant 5 heures, et chaque scan est tracé.
+model SosUrgence {
+  id              String   @id @default(uuid())
+  enfantId        String
+  enfant          Enfant   @relation(fields: [enfantId], references: [id], onDelete: Cascade)
+  declencheParId  String?
+  motif           String?
+  /// ouverte | sans_partage (consentement parent absent) | cloturee | expiree
+  statut          String   @default("ouverte")
+  maxScans        Int      @default(5)
+  dureeHeures     Int      @default(5)
+  expiresAt       DateTime
+  closedAt        DateTime?
+  createdAt       DateTime @default(now())
+  scans           SosUrgenceScan[]
+
+  @@index([enfantId, statut])
+  @@index([expiresAt])
+}
+
+/// Trace d'un scan du QR d'urgence pendant une fenêtre SOS (secouriste, IP, appareil).
+model SosUrgenceScan {
+  id         String     @id @default(uuid())
+  sosId      String
+  sos        SosUrgence @relation(fields: [sosId], references: [id], onDelete: Cascade)
+  enfantId   String
+  ip         String?
+  device     String?
+  userAgent  String?
+  latitude   Float?
+  longitude  Float?
+  scannedAt  DateTime   @default(now())
+
+  @@index([sosId])
+  @@index([enfantId])
 }
 
 model Affectation {

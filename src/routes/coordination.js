@@ -33,7 +33,7 @@ router.get("/affectations", auth(), roles("creche", "rsai"), ah(async (req, res)
   res.json({ success: true, data: rows.map(shape).map((x) => ({ ...x, _id: x.id })), total, page, annee: q.annee ? Number(q.annee) : null, stats: { rsaiActives: rsaiActives.length, crechesCouvertes: crechesCouvertes.length, demandesEnAttente } });
 }));
 
-router.post("/affectations", auth(), roles(), ah(async (req, res) => {
+router.post("/affectations", auth(), roles("admin"), ah(async (req, res) => {
   const b = req.body;
   const etablissementId = b.etablissementId ?? b.crecheId;
   required({ ...b, etablissementId }, ["rsaiId", "etablissementId", "dateDebut"]);
@@ -49,11 +49,15 @@ router.post("/affectations", auth(), roles(), ah(async (req, res) => {
   ok(res, shape(a), 201);
 }));
 
-router.put("/affectations/:affectationId", auth(), roles(), ah(async (req, res) => {
+router.put("/affectations/:affectationId", auth(), roles("admin"), ah(async (req, res) => {
   const current = await prisma.affectation.findUnique({ where: { id: req.params.affectationId } });
   if (!current) fail(404, "Affectation introuvable");
   const b = req.body ?? {};
   const data = {};
+  if (b.statut !== undefined) {
+    if (!["active", "terminee", "revoquee"].includes(b.statut)) fail(400, "Statut invalide : active, terminee ou revoquee");
+    data.statut = b.statut;
+  }
 
   if (b.rsaiId) {
     const rsai = await prisma.user.findFirst({ where: { id: b.rsaiId, role: "rsai" }, select: { id: true } });
@@ -95,7 +99,7 @@ router.put("/affectations/:affectationId", auth(), roles(), ah(async (req, res) 
   ok(res, shape(a));
 }));
 
-router.delete("/affectations/:affectationId", auth(), roles(), ah(async (req, res) => {
+router.delete("/affectations/:affectationId", auth(), roles("admin"), ah(async (req, res) => {
   const a = await prisma.affectation.update({ where: { id: req.params.affectationId }, data: { statut: "revoquee", dateFin: new Date() } });
   await notify([a.rsaiId], "Affectation révoquée", "Une de vos affectations a été révoquée.", "/affectations");
   ok(res, { statut: a.statut });
@@ -114,7 +118,7 @@ router.post("/demandes-rsai", auth(), roles("creche"), ah(async (req, res) => {
   await notify(await adminIds(), "Demande de RSAI", req.body.motif, "/coordination");
   ok(res, d, 201);
 }));
-router.patch("/demandes-rsai/:demandeId", auth(), roles(), ah(async (req, res) => {
+router.patch("/demandes-rsai/:demandeId", auth(), roles("admin"), ah(async (req, res) => {
   required(req.body, ["statut"]);
   const d = await prisma.demandeRsai.update({ where: { id: req.params.demandeId }, data: { statut: req.body.statut, reponse: req.body.motif, affectationId: req.body.affectationId } });
   const staff = await prisma.user.findMany({ where: { etablissementId: d.etablissementId, role: "creche" }, select: { id: true } });
