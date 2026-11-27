@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import { prisma, ok, fail, ah, required, auth, roles, publicUser, isAdmin, fullName } from '../lib/core.js';
 import { signFile, sendEmail, emailService } from '../lib/services.js';
 import { persistUpload } from '../lib/file-store.js';
-import { distanceKm, geocodeAddress, regionEffective, sameRegion, regionFromPostal } from '../lib/geo.js';
+import { departementFromPostal, distanceKm, geocodeAddress, REGIONS_PAR_DEPARTEMENT, regionEffective, sameRegion, regionFromPostal } from '../lib/geo.js';
 import { missionTerminee, missionTermineeLabel, missionsTermineesCount, missionsTermineesRsai } from '../lib/missions.js';
 
 const router = express.Router();
@@ -20,7 +20,7 @@ const upload = multer({
 });
 
 /** Champs de fiche professionnelle (RSAI notamment) acceptés depuis les formulaires. */
-const FICHE_PRO = ["adresse", "codePostal", "ville", "region", "secteur", "latitude", "longitude", "presentation", "experienceAnnees", "langues", "disponibilites"];
+const FICHE_PRO = ["adresse", "codePostal", "ville", "departement", "region", "secteur", "latitude", "longitude", "presentation", "experienceAnnees", "langues", "disponibilites"];
 function pickFichePro(body) {
   const out = {};
   for (const k of FICHE_PRO) {
@@ -34,6 +34,12 @@ function pickFichePro(body) {
     } else {
       out[k] = body[k] === "" ? null : body[k];
     }
+  }
+  if (out.codePostal && !out.departement) out.departement = departementFromPostal(out.codePostal) || null;
+  if (out.departement) {
+    out.departement = String(out.departement).trim() || null;
+    const region = REGIONS_PAR_DEPARTEMENT[out.departement];
+    if (!out.region && region) out.region = region;
   }
   if (out.codePostal && !out.region) out.region = regionFromPostal(out.codePostal);
   return out;
@@ -350,7 +356,8 @@ async function listeRsais(req, options = {}) {
       tel: u.telephone,
       region,
       regionInconnue: !region,
-      departement: u.codePostal ? String(u.codePostal).replace(/\D/g, "").slice(0, 2) : null,
+      departement: u.departement || (u.codePostal ? departementFromPostal(u.codePostal) : null),
+      missionEnCours: u.affectations.some((a) => new Date(a.dateDebut) <= now && (!a.dateFin || new Date(a.dateFin) >= now)),
       distanceKm: distance,
       memeRegion: cible ? sameRegion(cible, u) : null,
       etablissements: u.affectations.map((a) => a.etablissement.nom),
@@ -417,6 +424,8 @@ router.get("/rsai/:rsaiId", auth(), roles("creche", "medecin", "directeur", "rsa
   ok(res, {
     ...publicUser(u),
     region,
+    departement: u.departement || departementFromPostal(u.codePostal) || null,
+    missionEnCours: u.affectations.some((a) => a.statut === "active" && new Date(a.dateDebut) <= now && (!a.dateFin || new Date(a.dateFin) >= now)),
     noteMoyenne: moy,
     nbAvis: avis.length,
     missionsTerminees: await missionsTermineesRsai(u.id),

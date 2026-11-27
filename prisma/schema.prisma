@@ -35,6 +35,8 @@ model User {
   adresse           String?
   codePostal        String?
   ville             String?
+  /// Département seul (ex. « 75 »), affiché à la place de l'adresse exacte.
+  departement       String?
   region            String?
   secteur           String?
   latitude          Float?
