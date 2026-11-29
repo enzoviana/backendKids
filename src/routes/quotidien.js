@@ -47,7 +47,7 @@ function crudEtab(base, model, requiredFields, mapIn = (b) => b, include, writeR
 
 crudEtab("sections", "section", ["nom"], (b) => ({ nom: b.nom, ageMin: b.ageMin != null ? Number(b.ageMin) : undefined, ageMax: b.ageMax != null ? Number(b.ageMax) : undefined, capacite: b.capacite != null ? Number(b.capacite) : undefined }), { _count: { select: { enfants: true } } });
 crudEtab("personnels", "personnel", ["prenom", "nom"], (b) => ({ prenom: b.prenom, nom: b.nom, poste: b.poste, email: b.email, telephone: b.telephone }));
-crudEtab("documents-obligatoires", "documentObligatoire", ["type"], (b) => ({ type: b.type, description: b.description, validiteMois: b.validiteMois != null ? Number(b.validiteMois) : undefined }), undefined, ["creche", "admin", "superadmin", "developpeur"]);
+crudEtab("documents-obligatoires", "documentObligatoire", ["type"], (b) => ({ type: b.type, description: b.description, validiteMois: b.validiteMois != null ? Number(b.validiteMois) : undefined }), undefined, ["creche", "admin", "superadmin"]);
 
 /** Documents d'inscription exigés pour l'établissement de l'enfant (accessible aux parents liés). */
 router.get("/documents-obligatoires/enfant/:enfantId", auth(), ah(async (req, res) => {
@@ -228,7 +228,7 @@ async function createDoc(req, extra = {}) {
   if (enfantId) etablissementId = (await assertEnfant(req.user, enfantId)).etablissementId;
   // Un document déposé par la crèche (ou l'administration) est validé immédiatement.
   // Les dépôts parent/médecin/RSAI restent en attente de contrôle.
-  const statut = ["creche", "admin", "superadmin", "developpeur"].includes(req.user.role) ? "valide" : "en_attente";
+  const statut = ["creche", "admin", "superadmin"].includes(req.user.role) ? "valide" : "en_attente";
   return prisma.document.create({
     data: {
       nom: req.body.nom || req.file.originalname,
@@ -246,7 +246,7 @@ async function createDoc(req, extra = {}) {
   });
 }
 
-router.post("/documents/upload-direct", auth(), roles("creche", "rsai", "parent", "medecin", "admin", "superadmin", "developpeur"), upload.single("fichier"), ah(async (req, res) => {
+router.post("/documents/upload-direct", auth(), roles("creche", "rsai", "parent", "medecin", "admin", "superadmin"), upload.single("fichier"), ah(async (req, res) => {
   ok(res, withUrl(await createDoc(req)), 201);
 }));
 router.post("/documents/depot-medical", auth(), roles("medecin", "parent"), upload.single("fichier"), ah(async (req, res) => {
@@ -279,12 +279,12 @@ router.patch("/documents/:id/statut", auth(), roles("creche", "rsai"), ah(async 
   if (d.etablissementId) await assertEtab(req.user, d.etablissementId);
   ok(res, withUrl(await prisma.document.update({ where: { id: d.id }, data: { statut: req.body.statut } })));
 }));
-router.put("/documents/:id", auth(), roles("creche", "rsai", "medecin", "parent", "admin", "superadmin", "developpeur"), ah(async (req, res) => {
+router.put("/documents/:id", auth(), roles("creche", "rsai", "medecin", "parent", "admin", "superadmin"), ah(async (req, res) => {
   const d = await prisma.document.findUnique({ where: { id: req.params.id } });
   if (!d) fail(404, "Document introuvable");
   if (d.enfantId) await assertEnfant(req.user, d.enfantId);
   else if (d.etablissementId) await assertEtab(req.user, d.etablissementId);
-  const pro = ["creche", "rsai", "admin", "superadmin", "developpeur"].includes(req.user.role) || isAdmin(req.user);
+  const pro = ["creche", "rsai", "admin", "superadmin"].includes(req.user.role) || isAdmin(req.user);
   if (!pro && d.auteurId !== req.user.id) fail(403, "Permissions insuffisantes");
   const data = {
     nom: req.body.nom,

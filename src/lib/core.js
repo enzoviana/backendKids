@@ -47,7 +47,10 @@ function required(body, fields) {
 
 const ADMIN = ["admin", "superadmin"];
 const DEV = ["developpeur", "developer", "dev"];
-const isAdmin = (u) => ADMIN.includes(u?.role) || DEV.includes(u?.role);
+// Le développeur est un rôle technique : il n'accède pas aux espaces métier
+// (utilisateurs, vaccinations, abonnements, dossiers enfants…). Seul
+// `isDev` ouvre la console /developer.
+const isAdmin = (u) => ADMIN.includes(u?.role);
 // Les outils techniques sont réservés au rôle Développeur. Un superadmin est
 // un administrateur métier : il ne doit pas accéder aux migrations ni aux clés.
 const isDev = (u) => DEV.includes(u?.role);
@@ -85,7 +88,7 @@ function auth(opts = {}) {
   });
 }
 
-/** Restreint à certains rôles (admin et dev passent toujours). */
+/** Restreint à certains rôles (les administrateurs passent toujours, jamais les développeurs). */
 const roles = (...allowed) => (req, _res, next) => {
   const r = req.user?.role;
   if (isAdmin(req.user) || allowed.includes(r)) return next();

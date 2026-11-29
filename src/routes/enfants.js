@@ -280,8 +280,8 @@ router.put("/enfants/:enfantId/consentements/:type", auth(), roles("parent"), ah
 
 // ---------- Notes crèche / médecin ----------
 // Les notes médicales sont visibles par l'équipe professionnelle (crèche, RSAI,
-// médecin, admin, dev) et jamais par les parents.
-const PROS = ["creche", "medecin", "rsai", "admin", "superadmin", "developpeur"];
+// médecin, admin) et jamais par les parents ni par le rôle technique.
+const PROS = ["creche", "medecin", "rsai", "admin", "superadmin"];
 router.get("/enfants/:enfantId/notes", auth(), ah(async (req, res) => {
   await assertEnfant(req.user, req.params.enfantId);
   const where = { enfantId: req.params.enfantId, ...(PROS.includes(req.user.role) ? {} : { visibilite: "publique" }) };

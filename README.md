@@ -153,5 +153,15 @@ reste visible, les autres sont bloqués jusqu'à la reprise de l'abonnement.
 `GET /api/abonnements/limites` renvoie l'état courant : plafonds, ressources utilisées, dossiers
 bloqués, `quotaAtteint` et `verrou`.
 
+## Séparation des rôles
+
+- **Administrateur / superadmin** : espaces métier complets (utilisateurs, crèches, vaccinations,
+  abonnements, promotions, journaux, RGPD).
+- **Développeur** : rôle strictement technique. Il accède uniquement à `/api/developer/*`, aux
+  tickets de support techniques, aux métriques, erreurs, migrations et à son propre profil. Il
+  n'est ni administrateur ni soignant : les routes métier (dossiers enfants, vaccinations,
+  documents médicaux, utilisateurs, abonnements, groupes, RGPD) renvoient `403`.
+- Les routes protégées par `roles()` n'accordent plus de passe-droit implicite au développeur.
+
 
 

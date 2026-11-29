@@ -2,7 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import path from 'path';
 import crypto from 'crypto';
-import { prisma, ok, fail, ah, required, auth, roles, isAdmin, fullName } from '../lib/core.js';
+import { prisma, ok, fail, ah, required, auth, roles, isAdmin, isDev, fullName } from '../lib/core.js';
 import { assertEtab, etabScope } from '../lib/access.js';
 import { assertPeutAjouterEtablissement, abonnementInactif } from '../lib/limites.js';
 import { DEFAULT_SECURITE, effectiveSecurity, getGlobalSecurity, normalizePlages } from '../lib/security-defaults.js';
@@ -82,7 +82,8 @@ router.post("/", auth(), roles("directeur"), ah(async (req, res) => {
 }));
 
 router.get("/:etablissementId", auth(), ah(async (req, res) => {
-  if (["creche", "rsai", "directeur"].includes(req.user.role)) await assertEtab(req.user, req.params.etablissementId);
+  // Le développeur n'a pas de périmètre métier : il ne doit pas ouvrir une crèche.
+  if (["creche", "rsai", "directeur"].includes(req.user.role) || isDev(req.user)) await assertEtab(req.user, req.params.etablissementId);
   const e = await prisma.etablissement.findUnique({ where: { id: req.params.etablissementId }, include: { groupe: { select: { id: true, nom: true } }, sections: true, users: { select: { id: true, prenom: true, nom: true, role: true, email: true } } } });
   if (!e) fail(404, "Établissement introuvable");
   ok(res, e);
