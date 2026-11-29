@@ -1,4 +1,5 @@
 import { prisma, isAdmin, fail } from "./core.js";
+import { enfantAutoriseParAbonnement, abonnementInactif } from "./limites.js";
 import { getGeoSession } from "./geo-session.js";
 import { effectiveSecurity, getGlobalSecurity } from "./security-defaults.js";
 import { hm, jourIso, dansPlageParis } from "./paris-time.js";
@@ -40,11 +41,17 @@ async function canAccessEnfant(user, enfantId) {
   if (isAdmin(user)) return true;
   const e = await prisma.enfant.findUnique({ where: { id: enfantId }, select: { etablissementId: true } });
   if (!e) return false;
-  if (user.role === "creche") return !!e.etablissementId && e.etablissementId === user.etablissementId;
-  if (user.role === "rsai") return (await rsaiEtabIds(user.id)).includes(e.etablissementId);
-  if (user.role === "directeur") return !!e.etablissementId && (await directeurEtabIds(user.groupeId)).includes(e.etablissementId);
-  const l = await prisma.liaison.findUnique({ where: { enfantId_userId: { enfantId, userId: user.id } } });
-  return !!l;
+  let autorise = false;
+  if (user.role === "creche") autorise = !!e.etablissementId && e.etablissementId === user.etablissementId;
+  else if (user.role === "rsai") autorise = (await rsaiEtabIds(user.id)).includes(e.etablissementId);
+  else if (user.role === "directeur") autorise = !!e.etablissementId && (await directeurEtabIds(user.groupeId)).includes(e.etablissementId);
+  else {
+    const l = await prisma.liaison.findUnique({ where: { enfantId_userId: { enfantId, userId: user.id } } });
+    autorise = !!l;
+  }
+  if (!autorise) return false;
+  // Abonnement résilié : seul le premier dossier créé reste accessible.
+  return enfantAutoriseParAbonnement(user, enfantId);
 }
 
 async function assertEnfant(user, enfantId) {
@@ -85,11 +92,20 @@ async function enfantScope(user) {
   if (isAdmin(user)) return null;
   const etabs = await etabScope(user);
   if (user.role === "creche" || user.role === "rsai" || user.role === "directeur") {
-    const e = await prisma.enfant.findMany({ where: { etablissementId: { in: etabs } }, select: { id: true } });
-    return e.map((x) => x.id);
+    const e = await prisma.enfant.findMany({
+      where: { etablissementId: { in: etabs } },
+      select: { id: true, createdAt: true },
+      orderBy: { createdAt: "asc" },
+    });
+    let ids = e.map((x) => x.id);
+    // Abonnement résilié : seule la première crèche (et son premier enfant) reste visible.
+    if (["creche", "directeur"].includes(user.role) && (await abonnementInactif(user))) ids = ids.slice(0, 1);
+    return ids;
   }
-  const l = await prisma.liaison.findMany({ where: { userId: user.id }, select: { enfantId: true } });
-  return l.map((x) => x.enfantId);
+  const l = await prisma.liaison.findMany({ where: { userId: user.id }, select: { enfantId: true, createdAt: true }, orderBy: { createdAt: "asc" } });
+  let ids = l.map((x) => x.enfantId);
+  if (user.role === "parent" && (await abonnementInactif(user))) ids = ids.slice(0, 1);
+  return ids;
 }
 
 /** Contrôle géorepérage + horaires pour une RSAI / crèche. */

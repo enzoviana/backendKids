@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { prisma, ok, fail, ah, required, auth, roles, isAdmin, fullName } from '../lib/core.js';
 import { assertEtab, etabScope } from '../lib/access.js';
+import { assertPeutAjouterEtablissement, abonnementInactif } from '../lib/limites.js';
 import { DEFAULT_SECURITE, effectiveSecurity, getGlobalSecurity, normalizePlages } from '../lib/security-defaults.js';
 import { signFile } from '../lib/services.js';
 import { ensureDefaultDocuments } from '../lib/documents-obligatoires.js';
@@ -49,12 +50,29 @@ router.get("/", auth(), ah(async (req, res) => {
   const where = scope ? { id: { in: scope } } : {};
   // Les annuaires (crèche → RSAI, médecin) ont besoin des noms : tout utilisateur connecté voit la liste.
   const e = await prisma.etablissement.findMany({ where: isAdmin(req.user) || req.user.role === "medecin" || req.user.role === "parent" ? {} : where, orderBy: { nom: "asc" }, include: { groupe: { select: { id: true, nom: true } }, _count: { select: { enfants: true } } } });
-  ok(res, e.map((x) => ({ ...x, nbEnfants: x._count.enfants })));
+  // Directeur territorial résilié : seule la première crèche reste visible.
+  let liste = e;
+  if (req.user.role === "directeur" && e.length > 1 && (await abonnementInactif(req.user))) {
+    const premier = await prisma.etablissement.findFirst({
+      where: { id: { in: e.map((x) => x.id) } },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+    liste = e.filter((x) => x.id === premier?.id);
+  }
+  ok(res, liste.map((x) => ({ ...x, nbEnfants: x._count.enfants })));
 }));
 
-router.post("/", auth(), roles(), ah(async (req, res) => {
+router.post("/", auth(), roles("directeur"), ah(async (req, res) => {
   required(req.body, ["nom"]);
+  // Le pack du directeur plafonne le nombre de crèches rattachées à son groupe.
+  if (req.user.role === "directeur") {
+    if (!req.user.groupeId) fail(400, "Aucun groupe territorial n'est rattaché à ce compte");
+    await assertPeutAjouterEtablissement(req.user);
+  }
   const d = pick(req.body);
+  // Un directeur ne peut créer une crèche que dans son propre groupe.
+  if (req.user.role === "directeur") d.groupeId = req.user.groupeId;
   await assertGroupeId(d.groupeId);
   if (d.latitude == null) Object.assign(d, { ...(await geocode([d.adresse, d.codePostal, d.ville].filter(Boolean).join(" "))), ...Object.fromEntries(Object.entries(d).filter(([, v]) => v != null)) });
   if (d.codePostal && !d.region) d.region = regionFromPostal(d.codePostal);

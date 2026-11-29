@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import crypto from 'crypto';
 import { prisma, ok, fail, ah, required, auth, roles, isAdmin, genCode, toDate, logSecu, notify, fullName } from '../lib/core.js';
 import { assertEnfant, assertEtab, enfantScope } from '../lib/access.js';
+import { assertPeutAjouterEnfant, abonnementInactif } from '../lib/limites.js';
 import { sendEmail, emailService, cfg } from '../lib/services.js';
 
 const router = express.Router();
@@ -46,10 +47,15 @@ router.get("/enfants", auth(), ah(async (req, res) => {
 }));
 router.get("/enfants/etablissement/:etablissementId", auth(), ah(async (req, res) => {
   await assertEtab(req.user, req.params.etablissementId);
-  ok(res, await prisma.enfant.findMany({ where: { etablissementId: req.params.etablissementId }, include: { section: true }, orderBy: { prenom: "asc" } }));
+  let liste = await prisma.enfant.findMany({ where: { etablissementId: req.params.etablissementId }, include: { section: true }, orderBy: { createdAt: "asc" } });
+  // Abonnement résilié : seul le premier dossier de la crèche reste consultable.
+  if (["creche", "directeur"].includes(req.user.role) && (await abonnementInactif(req.user))) liste = liste.slice(0, 1);
+  ok(res, liste);
 }));
 router.post("/enfants", auth(), roles("creche", "parent"), ah(async (req, res) => {
   required(req.body, ["prenom", "nom"]);
+  // Quota de la formule (1 enfant en découverte, plafond du pack sinon).
+  await assertPeutAjouterEnfant(req.user);
   const d = fields(req.body);
   if (req.user.role === "creche") d.etablissementId = req.user.etablissementId;
   // Un administrateur / développeur gère plusieurs crèches : il doit indiquer

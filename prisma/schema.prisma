@@ -553,12 +553,47 @@ model Tarif {
   dateFinPromo    DateTime?
   description     String?
   joursEssai      Int      @default(0)
+  /// Nombre maximum d'enfants couverts par la formule (null = illimité).
+  maxEnfants      Int?
+  /// Nombre maximum de crèches couvertes par la formule (null = illimité).
+  maxEtablissements Int?
+  /// Engagement minimum facultatif, en mois (null = sans engagement).
+  engagementMinMois Int?
   fonctionnalites String[] @default([])
   actif           Boolean  @default(true)
   stripePriceId   String?
   createdAt       DateTime @default(now())
 
   @@index([categorie])
+}
+
+/// Promotion commerciale autonome : globale (tous les packs / comptes) ou
+/// ciblée (rôle, compte, crèche ou groupe territorial).
+model Promotion {
+  id              String   @id @default(uuid())
+  nom             String
+  description     String?
+  /// globale | ciblee
+  type            String   @default("globale")
+  /// Pourcentage de réduction appliqué (1 à 100).
+  pourcentage     Int      @default(0)
+  /// Type de cible d'une promotion ciblée : role | utilisateur | etablissement | groupe
+  cible           String?
+  roleCible       String?
+  userId          String?
+  etablissementId String?
+  groupeId        String?
+  /// Libellé lisible de la cible (nom de la crèche, du groupe, du compte…).
+  cibleLibelle    String?
+  /// Code promotionnel facultatif (communication commerciale).
+  code            String?
+  dateDebut       DateTime?
+  dateFin         DateTime?
+  actif           Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  @@index([type])
+  @@index([actif])
 }
 
 model Abonnement {
@@ -577,6 +612,9 @@ model Abonnement {
   gratuit              Boolean   @default(false)
   stripeCustomerId     String?
   stripeSubscriptionId String?
+  /// Promotion appliquée au moment de la souscription (traçabilité commerciale).
+  promotionId          String?
+  promotionPourcentage Int?
   createdAt            DateTime  @default(now())
 
   @@index([groupeId])

@@ -131,5 +131,27 @@ Webhook Stripe (Dashboard → Développeurs → Webhooks) : écouter
 `invoice.payment_succeeded`, `invoice.payment_failed`, `customer.subscription.updated`,
 `customer.subscription.deleted` et, pour l'ancien parcours hébergé, `checkout.session.completed`.
 
+## Promotions et quotas
+
+L'onglet **Promotions** de l'administration s'appuie sur les routes suivantes :
+
+- `GET /api/promotions` (admin/dev) : liste de toutes les promotions ;
+- `POST /api/promotions`, `PUT /api/promotions/:id`, `DELETE /api/promotions/:id` (admin/dev) ;
+- `GET /api/promotions/applicables` : meilleure promotion du compte connecté.
+
+Une promotion est **globale** (`type: "globale"`, tous les packs et comptes, ex. Black Friday
+−50 %) ou **ciblée** (`type: "ciblee"`) sur un rôle, un compte, une crèche ou un groupe
+territorial. Le pourcentage est appliqué automatiquement au prix Stripe et au tarif enregistré.
+
+Chaque forfait porte deux plafonds optionnels, `maxEnfants` et `maxEtablissements`, ainsi qu'un
+`engagementMinMois` facultatif. Sans abonnement actif (découverte ou après résiliation), un compte
+dispose de **1 enfant et 1 crèche**. Une formule active applique les plafonds de son pack : la
+création au-delà est refusée avec `409` (`LIMITE_ENFANTS` ou `LIMITE_ETABLISSEMENTS`) et invite à
+passer à une formule supérieure. Après résiliation, seul le premier dossier (enfant ou crèche)
+reste visible, les autres sont bloqués jusqu'à la reprise de l'abonnement.
+
+`GET /api/abonnements/limites` renvoie l'état courant : plafonds, ressources utilisées, dossiers
+bloqués, `quotaAtteint` et `verrou`.
+
 
 
