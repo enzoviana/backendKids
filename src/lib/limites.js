@@ -52,9 +52,25 @@ export async function abonnementInactif(user) {
 }
 
 /** Tarif correspondant au nom du plan souscrit (comparaison insensible à la casse). */
-export async function tarifPourPlan(plan) {
+export async function tarifPourPlan(plan, role = null) {
   if (!plan) return null;
-  return prisma.tarif.findFirst({ where: { nom: { equals: String(plan), mode: "insensitive" } } });
+  const nom = String(plan).trim();
+  return prisma.tarif.findFirst({
+    where: {
+      AND: [
+        {
+          OR: [
+            { nom: { equals: nom, mode: "insensitive" } },
+            // Les plans historiques sont parfois enregistrés « premium » alors que
+            // le forfait s'appelle « Crèche Premium ».
+            { nom: { contains: nom, mode: "insensitive" } },
+          ],
+        },
+        ...(role ? [{ OR: [{ roleCible: role }, { roleCible: "tous" }] }] : []),
+      ],
+    },
+    orderBy: { createdAt: "desc" },
+  });
 }
 
 /**
@@ -80,7 +96,7 @@ export async function limitesUtilisateur(user) {
       illimite: false,
     };
   }
-  const tarif = await tarifPourPlan(abonnement.plan);
+  const tarif = await tarifPourPlan(abonnement.plan, user.role);
   // 0 ou une valeur absente = pas de plafond (compatibilité avec les formules existantes).
   const plafond = (v) => (Number.isFinite(v) && v > 0 ? v : null);
   return {
