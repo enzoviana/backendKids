@@ -65,6 +65,22 @@ router.post("/enfants", auth(), roles("creche", "parent"), ah(async (req, res) =
     const etab = await prisma.etablissement.findUnique({ where: { id: d.etablissementId }, select: { id: true } });
     if (!etab) fail(404, "Établissement introuvable");
   }
+  // Un parent qui déclare un second enfant le rattache par défaut à la crèche
+  // de son enfant déjà suivi : la fratrie est ainsi immédiatement visible par
+  // l'équipe, sans manipulation supplémentaire.
+  if (req.user.role === "parent" && !d.etablissementId) {
+    const fratrie = await prisma.liaison.findFirst({
+      where: { userId: req.user.id, enfant: { etablissementId: { not: null } } },
+      select: { enfant: { select: { etablissementId: true } } },
+      orderBy: { createdAt: "desc" },
+    });
+    const etablissementId = fratrie?.enfant?.etablissementId;
+    if (etablissementId) d.etablissementId = etablissementId;
+  }
+  if (d.etablissementId && !isAdmin(req.user) && req.user.role === "parent") {
+    const etab = await prisma.etablissement.findUnique({ where: { id: d.etablissementId }, select: { id: true } });
+    if (!etab) fail(404, "Établissement introuvable");
+  }
   const e = await prisma.enfant.create({ data: { ...d, codeLiaison: genCode(d.prenom), urgenceToken: crypto.randomBytes(16).toString("hex") } });
   if (req.user.role === "parent") await prisma.liaison.create({ data: { enfantId: e.id, userId: req.user.id, role: "parent", source: "creation" } });
   ok(res, e, 201);
@@ -73,8 +89,19 @@ router.post("/enfants/lier-code", auth(), ah(async (req, res) => {
   required(req.body, ["code"]);
   const e = await prisma.enfant.findUnique({ where: { codeLiaison: String(req.body.code).trim().toUpperCase() } });
   if (!e) fail(404, "Code de liaison invalide");
-  await prisma.liaison.upsert({ where: { enfantId_userId: { enfantId: e.id, userId: req.user.id } }, update: {}, create: { enfantId: e.id, userId: req.user.id, role: req.user.role, source: "code" } });
-  ok(res, { id: e.id, prenom: e.prenom, nom: e.nom });
+  // Une crèche qui saisit le code d'un enfant déclaré par un parent le rattache
+  // à son établissement : sans ce rattachement, l'enfant resterait invisible
+  // dans la liste de la crèche malgré la liaison créée.
+  if (req.user.role === "creche" && req.user.etablissementId) {
+    if (e.etablissementId && e.etablissementId !== req.user.etablissementId) {
+      fail(409, "Cet enfant est déjà rattaché à une autre crèche");
+    }
+  }
+  const enfant = req.user.role === "creche" && req.user.etablissementId && !e.etablissementId
+    ? await prisma.enfant.update({ where: { id: e.id }, data: { etablissementId: req.user.etablissementId } })
+    : e;
+  await prisma.liaison.upsert({ where: { enfantId_userId: { enfantId: enfant.id, userId: req.user.id } }, update: {}, create: { enfantId: enfant.id, userId: req.user.id, role: req.user.role, source: "code" } });
+  ok(res, { id: enfant.id, prenom: enfant.prenom, nom: enfant.nom });
 }));
 // ---------- QR code d'urgence (accès public limité) ----------
 // Le QR affiché par le parent encode ce code. Il doit fonctionner sans session :
@@ -415,11 +442,24 @@ router.post("/liaisons", auth(), roles("creche"), ah(async (req, res) => {
     return ok(res, { id: invitation.id, invitation: true, email, role, expiresAt, emailSent, lien: link }, 201);
   }
 
+  // Lier le compte d'une crèche à un enfant doit aussi rattacher le dossier à
+  // son établissement, sinon la crèche ne le voit pas dans son périmètre.
+  // On valide avant l'écriture pour ne pas créer une liaison inutile en cas de
+  // conflit entre deux crèches.
+  if (role === "creche" && user.role === "creche") {
+    if (!user.etablissementId) fail(400, "Ce compte crèche n'est rattaché à aucun établissement");
+    if (enfant.etablissementId && enfant.etablissementId !== user.etablissementId) {
+      fail(409, "Cet enfant est déjà rattaché à une autre crèche");
+    }
+  }
   const lien = await prisma.liaison.upsert({
     where: { enfantId_userId: { enfantId, userId: user.id } },
     update: { role },
     create: { enfantId, userId: user.id, role, source },
   });
+  if (role === "creche" && user.role === "creche" && !enfant.etablissementId) {
+    await prisma.enfant.update({ where: { id: enfantId }, data: { etablissementId: user.etablissementId } });
+  }
   await prisma.liaisonInvitation.updateMany({
     where: { enfantId, email: { equals: user.email, mode: "insensitive" }, role, statut: "en_attente" },
     data: { statut: "acceptee", acceptedAt: new Date() },

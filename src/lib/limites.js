@@ -47,6 +47,10 @@ export async function abonnementCourant(user) {
 
 export async function abonnementInactif(user) {
   if (!ROLES_SOUMIS.includes(user.role)) return false;
+  // L'accès d'un parent aux dossiers de ses enfants est inclus (la crèche paie
+  // l'abonnement). L'absence de formule parent ne doit donc jamais masquer un
+  // enfant déjà rattaché ni empêcher d'en déclarer un second.
+  if (user.role === "parent") return false;
   const { abonnement } = await abonnementCourant(user);
   return !abonnement || !STATUTS_ACTIFS.includes(abonnement.statut);
 }
@@ -84,6 +88,21 @@ export async function limitesUtilisateur(user) {
   const { abonnement } = await abonnementCourant(user);
   const actif = !!abonnement && STATUTS_ACTIFS.includes(abonnement.statut);
   if (!actif) {
+    // Espace parent inclus : sans formule parent, le compte reste actif et sans
+    // plafond. Une formule parent explicitement souscrite applique son quota.
+    if (user.role === "parent") {
+      return {
+        enfantsMax: null,
+        etablissementsMax: null,
+        engagementMinMois: null,
+        actif: true,
+        statut: "inclus_parent",
+        plan: null,
+        abonnementId: null,
+        blocage: false,
+        illimite: true,
+      };
+    }
     return {
       enfantsMax: 1,
       etablissementsMax: 1,
@@ -171,6 +190,8 @@ export async function premierEnfantId(user) {
 /** Le dossier demandé est-il autorisé malgré un abonnement résilié ? */
 export async function enfantAutoriseParAbonnement(user, enfantId) {
   if (!ROLES_SOUMIS.includes(user.role)) return true;
+  // Un parent garde toujours l'accès aux dossiers de ses enfants rattachés.
+  if (user.role === "parent") return true;
   if (!(await abonnementInactif(user))) return true;
   return (await premierEnfantId(user)) === enfantId;
 }

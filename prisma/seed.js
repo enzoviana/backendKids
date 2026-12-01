@@ -28,6 +28,15 @@ async function main() {
   });
   await ensureDefaultDocuments(prisma, etab.id);
   await ensureDefaultVaccins(prisma);
+  // La crèche de démonstration dispose d'une formule active : les parcours de
+  // test doivent pouvoir créer plusieurs dossiers et l'équipe doit voir tous
+  // les enfants de son établissement.
+  const aboDemo = await prisma.abonnement.findFirst({ where: { etablissementId: etab.id } });
+  if (!aboDemo) {
+    await prisma.abonnement.create({
+      data: { etablissementId: etab.id, plan: "Crèche Premium", statut: "actif", prixMensuel: 149, dateDebut: new Date() },
+    });
+  }
   const users = [
     { email: "superadmin@kidsmed.local", role: "superadmin", prenom: "Super", nom: "Admin" },
     { email: "dev@kidsmed.local", role: "developpeur", prenom: "Dev", nom: "KidsMed" },

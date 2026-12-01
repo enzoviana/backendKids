@@ -15,11 +15,29 @@ async function staffIds(etablissementId) {
 
 // Absence signalée par un parent (ou pointage crèche)
 router.post("/presences/absence", auth(), roles("parent", "creche"), ah(async (req, res) => {
-  required(req.body, ["enfantId"]);
-  const e = await assertEnfant(req.user, req.body.enfantId);
+  // Le frontend envoie `enfantId` ; on accepte aussi `enfant` pour rester
+  // compatible avec les écrans qui utilisent le nom historique du champ.
+  const enfantId = req.body.enfantId ?? req.body.enfant;
+  required({ ...req.body, enfantId }, ["enfantId"]);
+  const e = await assertEnfant(req.user, enfantId);
   const p = await prisma.presence.create({ data: { enfantId: e.id, date: toDate(req.body.date) ?? new Date(), dateFin: toDate(req.body.dateFin), present: false, motif: req.body.motif ?? null, auteurId: req.user.id } });
   if (req.user.role === "parent") await notify(await staffIds(e.etablissementId), "Absence signalée", `${e.prenom} ${e.nom} — ${req.body.motif ?? "sans motif"} (${fullName(req.user)})`, `/enfants/${e.id}`, "info");
   ok(res, p, 201);
+}));
+// Historique des présences et absences d'un enfant, visible dans son dossier
+// par les personnes qui y ont accès (crèche, parents, médecin, RSAI).
+router.get("/enfants/:enfantId/presences", auth(), ah(async (req, res) => {
+  await assertEnfant(req.user, req.params.enfantId);
+  const presences = await prisma.presence.findMany({
+    where: { enfantId: req.params.enfantId },
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    take: Math.min(Number(req.query.limit ?? 100) || 100, 300),
+  });
+  const auteurIds = [...new Set(presences.map((p) => p.auteurId).filter(Boolean))];
+  const auteurs = auteurIds.length
+    ? await prisma.user.findMany({ where: { id: { in: auteurIds } }, select: { id: true, prenom: true, nom: true, role: true } })
+    : [];
+  ok(res, presences.map((p) => ({ ...p, auteur: auteurs.find((a) => a.id === p.auteurId) ?? null })));
 }));
 router.get("/presences/today/:etablissementId", auth(), ah(async (req, res) => {
   await assertEtab(req.user, req.params.etablissementId);

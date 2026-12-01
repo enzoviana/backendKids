@@ -103,9 +103,10 @@ async function enfantScope(user) {
     return ids;
   }
   const l = await prisma.liaison.findMany({ where: { userId: user.id }, select: { enfantId: true, createdAt: true }, orderBy: { createdAt: "asc" } });
-  let ids = l.map((x) => x.enfantId);
-  if (user.role === "parent" && (await abonnementInactif(user))) ids = ids.slice(0, 1);
-  return ids;
+  // Tous les enfants rattachés au parent restent accessibles, quel que soit
+  // l'abonnement : la perte d'un dossier médical ne peut pas être un levier
+  // commercial.
+  return l.map((x) => x.enfantId);
 }
 
 /** Contrôle géorepérage + horaires pour une RSAI / crèche. */
