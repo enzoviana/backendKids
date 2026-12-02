@@ -98,6 +98,44 @@ router.post("/developer/config/test", auth(), devOnly, ah(async (req, res) => {
   });
 }));
 
+// ---------- Paiement Stripe (administration) ----------
+// L'administration ne peut gérer que la clé secrète Stripe : la clé publique et
+// le secret de signature du webhook restent dans la console développeur.
+
+/** Décrit la clé secrète sans jamais la révéler. */
+function stripeKeyInfo(key) {
+  return {
+    configuree: !!key,
+    cleMasquee: key ? svc.maskSecret(key) : "",
+    mode: key.startsWith("sk_live_") || key.startsWith("rk_live_") ? "live"
+      : key.startsWith("sk_test_") || key.startsWith("rk_test_") ? "test"
+      : key ? "inconnu" : "absent",
+    source: svc.cfgSource("STRIPE_SECRET_KEY"),
+  };
+}
+
+router.get("/admin/paiement/stripe", auth(), roles("admin"), ah(async (_req, res) => {
+  ok(res, stripeKeyInfo(await svc.cfg("STRIPE_SECRET_KEY", "")));
+}));
+
+router.put("/admin/paiement/stripe", auth(), roles("admin"), ah(async (req, res) => {
+  const cle = typeof req.body?.cle === "string" ? req.body.cle.trim() : "";
+  // Une clé secrète Stripe commence par sk_live_/sk_test_ (ou rk_ pour une clé
+  // restreinte) et ne contient que des caractères alphanumériques.
+  if (!cle) fail(400, "Renseignez la clé secrète Stripe.");
+  if (!/^(sk|rk)_(live|test)_[A-Za-z0-9]{10,}$/.test(cle)) {
+    fail(400, "Clé secrète Stripe invalide : elle doit commencer par sk_live_ ou sk_test_.");
+  }
+  await prisma.configEntry.upsert({
+    where: { key: "STRIPE_SECRET_KEY" },
+    create: { key: "STRIPE_SECRET_KEY", value: cle },
+    update: { value: cle },
+  });
+  await svc.clearConfigCache();
+  await logSecu(req, "config_modifiee", { autorise: true, motif: "Clé secrète Stripe mise à jour" });
+  ok(res, { enregistre: true, ...stripeKeyInfo(cle) });
+}));
+
 // ---------- Santé ----------
 router.get("/health", ah(async (_req, res) => {
   let db = "up";
