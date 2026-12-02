@@ -26,9 +26,19 @@ import * as svc from '../lib/services.js';
 /** Normalise et valide les valeurs sensibles avant enregistrement. */
 const EMAIL_PROVIDERS = new Set(["auto", "smtp", "sendgrid"]);
 const BOOLEAN_KEYS = new Set(["SMTP_SECURE", "SMTP_TLS_REJECT_UNAUTHORIZED", "EMAIL_MOCK_MODE"]);
+// Liens publics de téléchargement de l'application mobile (QR codes du site).
+const MOBILE_URL_KEYS = new Set(["MOBILE_ANDROID_APK_URL", "MOBILE_IOS_TESTFLIGHT_URL"]);
 function normalizeConfigValue(key, value) {
   // Valeur vide = retour à la variable d'environnement (ou à la valeur par défaut).
   if (value === "") return "";
+  if (MOBILE_URL_KEYS.has(key)) {
+    const v = value.trim();
+    if (v.startsWith("/")) return v; // fichier servi par le site (ex. /downloads/kidsmed.apk)
+    if (!/^https?:\/\/[^\s]+$/i.test(v)) {
+      fail(400, `${key} doit être une URL http(s) complète ou un chemin du site commençant par /`);
+    }
+    return v;
+  }
   if (key === "EMAIL_PROVIDER") {
     const v = value.toLowerCase();
     if (!EMAIL_PROVIDERS.has(v)) fail(400, `EMAIL_PROVIDER invalide : « ${value} » (auto, smtp ou sendgrid attendu)`);
@@ -77,10 +87,23 @@ router.put("/developer/config", auth(), devOnly, ah(async (req, res) => {
   await logSecu(req, "config_modifiee", { autorise: true });
   ok(res, { enregistre: true, cles: enregistrees });
 }));
+
+// ---------- Liens de téléchargement de l'application mobile (public) ----------
+// Utilisé par le site (QR codes Android / iPhone) sans session : seules les deux
+// URL publiques et la version sont exposées, jamais le reste de la configuration.
+router.get("/public/app-links", ah(async (_req, res) => {
+  const android = String(await svc.cfg("MOBILE_ANDROID_APK_URL", "")).trim();
+  const ios = String(await svc.cfg("MOBILE_IOS_TESTFLIGHT_URL", "")).trim();
+  const version = String(await svc.cfg("MOBILE_APP_VERSION", "")).trim();
+  ok(res, {
+    android: { url: android, configure: !!android },
+    ios: { url: ios, configure: !!ios },
+    version,
+  });
+}));
 router.get("/developer/config/email/diagnostic", auth(), devOnly, ah(async (_req, res) => {
   ok(res, await svc.emailService.diagnostic());
-}));
-router.post("/developer/config/test", auth(), devOnly, ah(async (req, res) => {
+}));router.post("/developer/config/test", auth(), devOnly, ah(async (req, res) => {
   required(req.body, ["canal", "destinataire"]);
   if (req.body.canal === "sms") {
     const r = await svc.sendSms(req.body.destinataire, "Kids'Med : test d'envoi SMS réussi.");

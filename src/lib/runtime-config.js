@@ -52,6 +52,10 @@ export const CONFIG_KEYS = [
   'FRONTEND_FACTURES_URL',
   'FRONTEND_PREFERENCES_URL',
   'FRONTEND_SUPPORT_URL',
+  // Téléchargement de l'application mobile (page publique / application)
+  'MOBILE_ANDROID_APK_URL',
+  'MOBILE_IOS_TESTFLIGHT_URL',
+  'MOBILE_APP_VERSION',
   // Localisation
   'GEOCODING_API_KEY',
   // Paiement
